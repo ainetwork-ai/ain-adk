@@ -1,3 +1,5 @@
+import type { Document } from "./document";
+
 export type QueryTextInputPart = {
 	kind: "text";
 	text: string;
@@ -33,6 +35,9 @@ export type QueryExecutionInput = {
 	displayQuery?: string;
 	input?: QueryMessageInput;
 	documentIds?: string[];
+	/** Read check for attached documents; mirrors GET /api/document/:id.
+	 * Omitted → only the thread owner's documents resolve. */
+	canReadDocument?: (document: Document) => Promise<boolean>;
 };
 
 /**

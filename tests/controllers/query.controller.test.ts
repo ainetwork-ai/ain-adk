@@ -91,6 +91,7 @@ describe("QueryController", () => {
 				query:
 					'Summarize this report\napplication/json: {"quarter":"Q1","revenue":1200}',
 				displayQuery: undefined,
+				canReadDocument: expect.any(Function),
 			},
 		);
 		expect(status).toHaveBeenCalledWith(200);
@@ -222,6 +223,7 @@ describe("QueryController", () => {
 				},
 				query: "Review this file\nQuarterly report preview",
 				displayQuery: undefined,
+				canReadDocument: expect.any(Function),
 			},
 		);
 		expect(next).not.toHaveBeenCalled();
@@ -275,5 +277,54 @@ describe("QueryController", () => {
 		expect(flushHeaders).not.toHaveBeenCalled();
 		expect(write).not.toHaveBeenCalled();
 		expect(end).not.toHaveBeenCalled();
+	});
+
+	// Attached documents must pass the same rule as GET /api/document/:id:
+	// owner, or the authz grant for that route; nothing else.
+	it("builds canReadDocument from ownership and the authz route grant", async () => {
+		const handleQuery = jest.fn(async function* () {
+			return undefined;
+		});
+		const queryController = new QueryController({ handleQuery } as any);
+		const authzCanAccess = jest.fn(
+			async (_m: string, path: string) => path === "/api/document/shared",
+		);
+		const res = {
+			locals: { userId: "user-1", authzCanAccess },
+			status: jest.fn().mockReturnValue({ json: jest.fn() }),
+		} as unknown as Response;
+
+		await queryController.handleQueryRequest(
+			{ body: { message: "hi", documentIds: ["x"] } } as Request,
+			res,
+			jest.fn() as NextFunction,
+		);
+
+		const { canReadDocument } = (handleQuery.mock.calls[0] as any[])[1];
+		await expect(
+			canReadDocument({ documentId: "mine", userId: "user-1" }),
+		).resolves.toBe(true);
+		await expect(
+			canReadDocument({ documentId: "shared", userId: "other" }),
+		).resolves.toBe(true);
+		await expect(
+			canReadDocument({ documentId: "private", userId: "other" }),
+		).resolves.toBe(false);
+		expect(authzCanAccess).toHaveBeenCalledWith("GET", "/api/document/shared");
+
+		// No authz configured: owner only.
+		const ownerOnly = new QueryController({ handleQuery } as any);
+		await ownerOnly.handleQueryRequest(
+			{ body: { message: "hi" } } as Request,
+			{
+				locals: { userId: "user-1" },
+				status: jest.fn().mockReturnValue({ json: jest.fn() }),
+			} as unknown as Response,
+			jest.fn() as NextFunction,
+		);
+		const { canReadDocument: ownerCheck } = (handleQuery.mock.calls[1] as any[])[1];
+		await expect(
+			ownerCheck({ documentId: "shared", userId: "other" }),
+		).resolves.toBe(false);
 	});
 });

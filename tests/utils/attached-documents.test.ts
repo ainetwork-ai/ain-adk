@@ -176,4 +176,39 @@ describe("injectAttachedDocuments", () => {
 		expect(text).not.toContain("100만원");
 		expect(filterText).toHaveBeenCalledTimes(2); // body + advice
 	});
+
+	// Regression: ids were resolved with no access check, so any id passed in
+	// /query documentIds leaked the body even where GET /api/document/:id 403s.
+	it("treats a document the caller may not read as not found (owner-only default)", async () => {
+		const { memoryModule } = makeMemory(
+			jest.fn(async () => ({ ...baseDocument, userId: "someone-else" })),
+		);
+		const thread = makeThread();
+
+		await injectAttachedDocuments(memoryModule, thread, ["doc-1"]);
+
+		const text = (thread.messages[0] as any).parts[0].text as string;
+		expect(text).toContain("[첨부 문서 1] 'doc-1' — 문서를 찾을 수 없음");
+		expect(text).not.toContain("100만원");
+		expect(text).not.toContain("재고를 확인하세요");
+	});
+
+	it("includes a non-owned document when canRead grants it", async () => {
+		const other = { ...baseDocument, userId: "someone-else" };
+		const { memoryModule } = makeMemory(jest.fn(async () => other));
+		const thread = makeThread();
+		const canRead = jest.fn(async () => true);
+
+		await injectAttachedDocuments(
+			memoryModule,
+			thread,
+			["doc-1"],
+			undefined,
+			canRead,
+		);
+
+		expect(canRead).toHaveBeenCalledWith(other);
+		const text = (thread.messages[0] as any).parts[0].text as string;
+		expect(text).toContain("100만원");
+	});
 });

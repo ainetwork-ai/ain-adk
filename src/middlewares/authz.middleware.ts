@@ -20,6 +20,20 @@ interface Compiled extends RouteRequirement {
 	_re: RegExp;
 }
 
+/** Fills `:param` values of a route template from a concrete path. */
+function paramsFromPath(
+	template: string,
+	path: string,
+): Record<string, string> {
+	const names = template.split("/");
+	const values = path.split("/");
+	const params: Record<string, string> = {};
+	names.forEach((name, i) => {
+		if (name.startsWith(":") && values[i]) params[name.slice(1)] = values[i];
+	});
+	return params;
+}
+
 export function createAuthzMiddleware(
 	resolver: PermissionResolver,
 	routes: RouteRequirement[],
@@ -32,17 +46,41 @@ export function createAuthzMiddleware(
 	return async (req: Request, res: Response, next: NextFunction) => {
 		// Full path including the mount prefix (req.path is mount-relative).
 		const fullPath = `${req.baseUrl}${req.path}`;
-		const match = compiled.find(
-			(r) =>
-				r.method.toUpperCase() === req.method.toUpperCase() &&
-				r._re.test(fullPath),
-		);
-		if (!match) return next();
+		const findRoute = (method: string, path: string) =>
+			compiled.find(
+				(r) =>
+					r.method.toUpperCase() === method.toUpperCase() && r._re.test(path),
+			);
 
 		// Authorization is keyed on the human principal (email/UPN) when the
 		// auth layer provides it, falling back to userId. Document ownership
 		// stays keyed on userId (res.locals.userId) — handled by the controller.
 		const principal: string = res.locals.email ?? res.locals.userId ?? "";
+
+		// Request-scoped check for code paths that read a resource by id without
+		// going through its REST route (e.g. /query document attachments): the
+		// same grant the byId route would give. Ungoverned (no route, "skip") or
+		// missing targets return false, leaving the caller's owner check.
+		res.locals.authzCanAccess = async (
+			method: string,
+			path: string,
+		): Promise<boolean> => {
+			const route = findRoute(method, path);
+			if (route?.mode !== "byId" || !route.loadAttrs) return false;
+			const attrs = await route.loadAttrs({
+				method,
+				baseUrl: "",
+				path,
+				params: paramsFromPath(route.path, path),
+				body: undefined,
+				query: {},
+			} as unknown as Request);
+			if (attrs === null || attrs === "skip") return false;
+			return resolver.can(principal, route.resource, route.action, attrs);
+		};
+
+		const match = findRoute(req.method, fullPath);
+		if (!match) return next();
 		try {
 			if (match.mode === "list") {
 				const filters = await resolver.listFilter(principal, match.resource);

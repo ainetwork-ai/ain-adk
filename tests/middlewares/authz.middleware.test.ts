@@ -249,4 +249,51 @@ describe("createAuthzMiddleware", () => {
 		await allow(mockReq("GET", "/api/admin", "/roles"), res2, next2);
 		expect(next2).toHaveBeenCalledWith();
 	});
+
+	// Lets non-REST paths (e.g. /query document attachments) apply the exact
+	// decision the REST byId route would, instead of a second policy.
+	describe("res.locals.authzCanAccess", () => {
+		const readRoutes: RouteRequirement[] = [
+			...routes,
+			{
+				method: "GET",
+				path: "/api/document/:id",
+				resource: "document",
+				action: "read",
+				mode: "byId",
+				loadAttrs: async (req) =>
+					(req.params as any).id === "missing" ? null : { venue: "seoul" },
+			},
+		];
+
+		async function checker(can: PermissionResolver["can"]) {
+			const mw = createAuthzMiddleware(makeResolver({ can }), readRoutes);
+			const res = mockRes();
+			res.locals.email = "a@x.com";
+			await mw(mockReq("POST", "/query", "/stream"), res, jest.fn());
+			return res.locals.authzCanAccess as (
+				method: string,
+				path: string,
+			) => Promise<boolean>;
+		}
+
+		it("runs the byId route's loadAttrs + can() with the request principal", async () => {
+			const can = jest.fn(async () => true);
+			const canAccess = await checker(can);
+
+			await expect(canAccess("GET", "/api/document/doc-1")).resolves.toBe(true);
+			expect(can).toHaveBeenCalledWith("a@x.com", "document", "read", {
+				venue: "seoul",
+			});
+		});
+
+		it("denies when can() denies, the target is missing, or no route governs it", async () => {
+			const denied = await checker(async () => false);
+			await expect(denied("GET", "/api/document/doc-1")).resolves.toBe(false);
+
+			const allowed = await checker(async () => true);
+			await expect(allowed("GET", "/api/document/missing")).resolves.toBe(false);
+			await expect(allowed("GET", "/api/other/1")).resolves.toBe(false);
+		});
+	});
 });

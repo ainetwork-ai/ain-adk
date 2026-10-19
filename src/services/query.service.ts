@@ -316,6 +316,7 @@ export class QueryService {
 			thread,
 			documentIds,
 			maskFilter,
+			queryData.canReadDocument,
 		);
 
 		// 3. intent fulfillment (with rewrite step)

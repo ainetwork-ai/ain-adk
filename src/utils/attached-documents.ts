@@ -1,4 +1,5 @@
 import type { MemoryModule } from "@/modules";
+import type { Document } from "@/types/document";
 import { MessageRole, type ThreadObject } from "@/types/memory";
 import { renderDocument } from "@/utils/document-render";
 import { loggers } from "@/utils/logger";
@@ -49,17 +50,18 @@ export function collectAttachedDocumentIds(
  * Isolation point: if the injection strategy changes (system-prompt
  * grounding, provider-native document parts), only this function changes.
  *
- * Authorization: resolution is deliberately read-open — ids are resolved via
- * `getDocument` without a per-user ownership check, matching the deployment's
- * role-based read-open document policy (cross-user document conversations are
- * a supported flow). Deployments that need owner-only attachment must enforce
- * authorization before passing ids into the query pipeline.
+ * Authorization: every id (request and history) must pass `canRead`, which
+ * callers build to mirror `GET /api/document/:id` (owner, or the authz grant
+ * for that route). Without it only the thread owner's documents resolve. A
+ * denied document renders exactly like a missing one, so ids can't be probed.
  */
 export async function injectAttachedDocuments(
 	memoryModule: MemoryModule,
 	thread: ThreadObject,
 	requestDocumentIds?: string[],
 	filterText?: (text: string) => Promise<string>,
+	canRead: (document: Document) => Promise<boolean> = async (document) =>
+		document.userId === thread.userId,
 ): Promise<void> {
 	const documentIds = collectAttachedDocumentIds(thread, requestDocumentIds);
 	if (documentIds.length === 0) return;
@@ -82,6 +84,13 @@ export async function injectAttachedDocuments(
 			document = await documentMemory.getDocument(id);
 		} catch (error) {
 			loggers.intent.warn("Failed to resolve attached document", { id, error });
+		}
+		if (document && !(await canRead(document))) {
+			loggers.intent.warn("Attached document access denied", {
+				id,
+				userId: thread.userId,
+			});
+			document = undefined;
 		}
 		if (!document) {
 			sections.push(
