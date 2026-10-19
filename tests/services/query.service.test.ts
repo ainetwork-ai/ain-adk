@@ -1,6 +1,7 @@
 import type { MemoryModule, ModelModule } from "@/modules";
 import type { IntentFulfillService } from "@/services/intents/fulfill.service";
 import type { IntentTriggerService } from "@/services/intents/trigger.service";
+import { PIIFilterMode } from "@/services/pii.service";
 import { QueryService } from "@/services/query.service";
 import { MessageRole, type ThreadObject, ThreadType } from "@/types/memory";
 import { createTextMessage } from "@/utils/message";
@@ -455,3 +456,81 @@ describe("QueryService.handleQuery with documentIds", () => {
 		expect(persisted.metadata.documentIds).toBeUndefined();
 	});
 });
+
+describe("QueryService.handleQuery PII mask mode with structured input", () => {
+	// Regression: v1 persisted the raw structured input (text + artifact
+	// previewText) even in MASK mode, and later turns replayed it to the model
+	// as history. main persisted the masked query.
+	it("masks persisted and model input per part, keeping artifact refs", async () => {
+		const addMessagesToThread = jest.fn(async () => {});
+		const intentFulfill = jest.fn(async function* () {
+			return undefined;
+		});
+		const piiService = {
+			getMode: () => PIIFilterMode.MASK,
+			filterText: jest.fn(async (t: string) =>
+				t.replace(/010-1234-5678/g, "***"),
+			),
+		};
+		const service = new QueryService(
+			{} as any,
+			{
+				getThreadMemory: () => ({
+					getThread: jest.fn(async () => ({
+						type: ThreadType.CHAT,
+						userId: "user-1",
+						threadId: "thread-1",
+						title: "T",
+						messages: [],
+					})),
+					addMessagesToThread,
+				}),
+				getDocumentMemory: () => undefined,
+			} as any,
+			{
+				intentTriggering: async () => ({
+					intents: [{ subquery: "q" }],
+					needsAggregation: false,
+				}),
+			} as any,
+			{ intentFulfill } as any,
+			piiService as any,
+		);
+
+		await drain(
+			service.handleQuery(
+				{ type: ThreadType.CHAT, userId: "user-1", threadId: "thread-1" },
+				{
+					query: "연락처 010-1234-5678\n고객 010-1234-5678",
+					input: {
+						parts: [
+							{ kind: "text", text: "연락처 010-1234-5678" },
+							{
+								kind: "artifact",
+								artifactId: "art-1",
+								previewText: "고객 010-1234-5678",
+							},
+						],
+					},
+				},
+			),
+		);
+
+		const persisted = (addMessagesToThread.mock.calls[0] as any[])[2][0];
+		expect(JSON.stringify(persisted)).not.toContain("010-1234-5678");
+		expect(persisted.parts).toEqual([
+			{ kind: "text", text: "연락처 ***" },
+			expect.objectContaining({
+				kind: "artifact",
+				artifactId: "art-1",
+				previewText: "고객 ***",
+			}),
+		]);
+		const modelInput = (intentFulfill.mock.calls[0] as any[])[4];
+		expect(JSON.stringify(modelInput)).not.toContain("010-1234-5678");
+		expect(modelInput.parts).toContainEqual(
+			expect.objectContaining({ kind: "artifact", artifactId: "art-1" }),
+		);
+	});
+});
+

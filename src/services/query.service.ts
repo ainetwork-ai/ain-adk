@@ -14,7 +14,10 @@ import {
 	type ThreadObject,
 	ThreadType,
 } from "@/types/memory.js";
-import type { QueryExecutionInput } from "@/types/message-input";
+import type {
+	QueryExecutionInput,
+	QueryMessageInput,
+} from "@/types/message-input";
 import type { StreamEvent } from "@/types/stream";
 import { injectAttachedDocuments } from "@/utils/attached-documents.js";
 import { loggers } from "@/utils/logger.js";
@@ -23,6 +26,7 @@ import {
 	createModelInputMessage,
 	createModelInputMessageFromQueryInput,
 	normalizeThreadObject,
+	serializePartForModelFallback,
 } from "@/utils/message";
 import { updateRequestContext } from "@/utils/request-context.js";
 import { persistTextMessage } from "@/utils/thread-messages.js";
@@ -145,6 +149,35 @@ export class QueryService {
 	 * @param query - The user's input query
 	 * @returns AsyncGenerator yielding StreamEvent objects for SSE
 	 */
+	private async maskQueryInput(
+		input: QueryMessageInput,
+		piiService: PIIService,
+	): Promise<QueryMessageInput> {
+		const parts = await Promise.all(
+			input.parts.map(async (part) => {
+				if (part.kind === "text") {
+					return { ...part, text: await piiService.filterText(part.text) };
+				}
+				if (part.kind === "artifact") {
+					return part.previewText
+						? {
+								...part,
+								previewText: await piiService.filterText(part.previewText),
+							}
+						: part;
+				}
+				// Structured data can't be masked in place; keep its masked text form.
+				return {
+					kind: "text" as const,
+					text: await piiService.filterText(
+						serializePartForModelFallback(part),
+					),
+				};
+			}),
+		);
+		return { parts };
+	}
+
 	public async *handleQuery(
 		threadMetadata: {
 			type: ThreadType;
@@ -168,7 +201,8 @@ export class QueryService {
 			title: inputTitle,
 			options,
 		} = threadMetadata;
-		const { displayQuery, input } = queryData;
+		const { displayQuery } = queryData;
+		let { input } = queryData;
 		const originalQuery = queryData.query;
 		// Request bodies are untyped; accept only a real array of non-empty strings.
 		const documentIds = Array.isArray(queryData.documentIds)
@@ -227,6 +261,11 @@ export class QueryService {
 			}
 		} else if (piiMode === PIIFilterMode.MASK && this.piiService) {
 			query = await this.piiService.filterText(query);
+			// The structured input is both persisted and replayed to the model as
+			// history, so it must be masked too — per part, keeping artifact refs.
+			if (input && query !== originalQuery) {
+				input = await this.maskQueryInput(input, this.piiService);
+			}
 		}
 
 		// 1. Load or create thread
@@ -263,10 +302,9 @@ export class QueryService {
 			};
 		}
 
-		const modelInput =
-			input && query === originalQuery
-				? createModelInputMessageFromQueryInput({ input })
-				: createModelInputMessage({ text: query });
+		const modelInput = input
+			? createModelInputMessageFromQueryInput({ input })
+			: createModelInputMessage({ text: query });
 
 		// 2. intent triggering
 		const triggerResult = await this.intentTriggerService.intentTriggering(

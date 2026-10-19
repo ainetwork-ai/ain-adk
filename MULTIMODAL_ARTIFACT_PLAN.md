@@ -269,8 +269,21 @@ exchanged — but the model still cannot *understand* them. Gaps by layer:
 
 ### P1 — make the model understand artifacts (in order)
 
-1. security first (small, risky): document-attach authz (G2) + PII filtering
-   of artifact previews / extracted text (gap 7)
+1. ✅ security first: document-attach authz (G2) + PII filtering of
+   artifact previews (gap 7). Done:
+   - attachments follow the `GET /api/document/:id` rule (owner, or the authz
+     grant for that route via `res.locals.authzCanAccess`); default owner-only;
+     denied renders as not found. Deployments whose resolver opens reads
+     (authz-mongodb) behave as before.
+   - MASK mode now masks the structured input per part (text, artifact
+     `previewText`, data → masked text) before it is persisted or sent to the
+     model — v1 had regressed to persisting the raw input, which later turns
+     replayed as history. REJECT already covered previews (the checked query
+     includes the store-resolved `previewText`).
+   - open: native image/file bytes (step 2) cannot be text-masked; decide
+     whether MASK/REJECT modes disable native input or require a vision PII
+     check. Extracted text (step 3) must go through `previewText` so the
+     same masking applies.
 2. native input (gap 1b): `resolveArtifactContent` in ADK + image/file block
    mapping in ain-adk-providers (azure, gemini)
 3. PDF/Office text extraction, async, PII-filtered (gap 1a)
