@@ -295,8 +295,11 @@ exchanged — but the model still cannot *understand* them. Gaps by layer:
      carry the attached artifact parts. Workflow, A2A, and history turns do
      not (A2A → step 5, history/tool results → step 4)
    - providers: azure maps png/jpeg/webp/gif to `image_url`; gemini also
-     maps `application/pdf` to `inlineData`; 15MB raw bytes per request,
-     artifacts without `size` skipped, load failures fall back to text
+     maps `application/pdf` to `inlineData`; raw-byte budget per request
+     15MB (azure) / 14MB (gemini), artifacts without `size` skipped, load
+     failures fall back to text; `nativeInput: false` opts a provider out
+     (needed for deployments without vision input — an API rejection of
+     native content still fails the query, no text-only retry yet)
 3. PDF/Office text extraction, async, PII-filtered (gap 1a)
 4. history replay + tool-result vision policy with byte budgets (gaps 2, 3, 9)
 5. A2A signed URLs / inline small files, inbound import (gap 6)
