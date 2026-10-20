@@ -3,6 +3,7 @@ import { IntentFulfillService } from "@/services/intents/fulfill.service";
 import { ToolCallingService } from "@/services/tool-calling.service";
 import { CONNECTOR_PROTOCOL_TYPE } from "@/types/connector";
 import { MessageRole, ThreadType } from "@/types/memory";
+import { loggers } from "@/utils/logger";
 
 describe("IntentFulfillService", () => {
 	beforeEach(() => {
@@ -778,6 +779,27 @@ describe("IntentFulfillService", () => {
 				}),
 			);
 			expect(finalMessage.parts[0]).toEqual({ kind: "text", text: "reply" });
+		});
+
+		it("never logs the provider messages, which may carry artifact bytes", async () => {
+			const { service, generateMessages } = setup();
+			generateMessages.mockResolvedValue([
+				{ content: "data:image/png;base64,SECRETBYTES" },
+			] as any);
+			const debug = jest.spyOn(loggers.intent, "debug");
+			await drainResult(
+				service.intentFulfill(
+					[{ subquery: "original" }],
+					thread(),
+					"original",
+					false,
+					modelInput,
+					jest.fn(),
+				),
+			);
+
+			expect(JSON.stringify(debug.mock.calls)).not.toContain("SECRETBYTES");
+			debug.mockRestore();
 		});
 
 		it("gives every subquery the attached artifacts and the loader (multi intent)", async () => {

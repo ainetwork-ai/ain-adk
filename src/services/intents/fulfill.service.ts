@@ -139,9 +139,10 @@ export class IntentFulfillService {
 			resolveArtifactContent,
 		});
 
+		// Count only: messages may carry native artifact bytes.
 		loggers.intent.debug("Intent fulfillment start", {
 			threadId: thread.threadId,
-			messages,
+			messageCount: messages.length,
 		});
 
 		const toolPrompt = await toolSelectPrompt(this.memoryModule);
