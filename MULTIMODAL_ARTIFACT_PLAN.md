@@ -98,6 +98,7 @@ Completed groundwork so far:
 - switched internal `text_chunk` consumers to canonical events: a2a fallback accumulation and workflow non-stream accumulators read `part_delta`, and workflow streams now emit `message_start`/`part_delta`/`message_complete` with the persisted message identity (see the text_chunk removal note in Stream Event Redesign)
 - end-to-end verification (2026-08-24) found and fixed the last output-path break: tool-generated `artifact_ready` parts are now accumulated into `FinalStreamState` and persisted on the final response message (deduped by artifactId, intermediate-intent artifacts included), so thread reloads, non-stream `/query`, `message_complete`, and A2A `artifact-update` all carry tool-generated artifacts
 - converted the remaining legacy-format write helpers (`utils/thread-messages`) to canonical `schemaVersion: 2` writes — workflow final messages, document reference messages, and `QueryService.addTextMessage` now write canonical parts, completing "new writes converge on canonical"
+- added the artifact byte delivery loader (`resolveArtifactContent`) and provider adoption in azure (images) and gemini (images + PDF) for the current turn's input; withheld under PII filtering
 
 Not completed yet:
 
@@ -106,8 +107,7 @@ Not completed yet:
 - multipart form-data upload middleware (deferred until base64 JSON upload becomes a real limit)
 - preview extraction pipeline beyond `LocalArtifactStore`'s synchronous text preview (async PDF/document extraction)
 - `S3ArtifactStore` / `AzureBlobArtifactStore` implementations
-- provider-side adoption of the canonical `input` bridge (lives in ain-adk-providers)
-- artifact byte delivery loader (`resolveArtifactContent` on model-call params) — design settled in the Model Layer Redesign section; implement together with provider adoption so native vision/file input becomes possible
+- native artifact input for history turns and tool results (current-turn input is done, see P1 step 2)
 - deferred/background artifact cleanup jobs (synchronous thread-deletion cleanup is implemented; stores without `listByThread` and orphaned-artifact grace periods remain policy gaps — see Lifecycle and Cleanup)
 - RAG / retrieval layer (future milestone — direction recorded in the RAG / Retrieval Layer section; depends on the async extraction pipeline and provider embedding support)
 
@@ -280,12 +280,23 @@ exchanged — but the model still cannot *understand* them. Gaps by layer:
      model — v1 had regressed to persisting the raw input, which later turns
      replayed as history. REJECT already covered previews (the checked query
      includes the store-resolved `previewText`).
-   - open: native image/file bytes (step 2) cannot be text-masked; decide
-     whether MASK/REJECT modes disable native input or require a vision PII
-     check. Extracted text (step 3) must go through `previewText` so the
-     same masking applies.
-2. native input (gap 1b): `resolveArtifactContent` in ADK + image/file block
-   mapping in ain-adk-providers (azure, gemini)
+   - decided (2026-10-21): native image/file bytes cannot be text-masked, so
+     any PII mode other than DISABLED withholds the loader and the model sees
+     only the filtered text fallback. A vision PII check can lift this later.
+     Extracted text (step 3) must go through `previewText` so the same
+     masking applies.
+2. ✅ native input (gap 1b). Done:
+   - ADK: `ArtifactContentResolver` / `resolveArtifactContent` on
+     `ModelGenerateMessagesParams`, built per request by
+     `ArtifactService.createArtifactContentResolver(userId)` (owner + ready
+     checks per load) in `QueryController`; `generateMessages` may return a
+     Promise and every caller awaits it
+   - single- and multi-intent fulfillment pass it on; multi-intent subqueries
+     carry the attached artifact parts. Workflow, A2A, and history turns do
+     not (A2A → step 5, history/tool results → step 4)
+   - providers: azure maps png/jpeg/webp/gif to `image_url`; gemini also
+     maps `application/pdf` to `inlineData`; 15MB raw bytes per request,
+     artifacts without `size` skipped, load failures fall back to text
 3. PDF/Office text extraction, async, PII-filtered (gap 1a)
 4. history replay + tool-result vision policy with byte budgets (gaps 2, 3, 9)
 5. A2A signed URLs / inline small files, inbound import (gap 6)
@@ -805,8 +816,8 @@ Provider behavior guidance:
 
 ### Artifact Byte Delivery to Providers
 
-Status: design settled (2026-08-21), not yet implemented. Implement alongside
-provider canonical-input adoption in ain-adk-providers.
+Status: implemented (2026-10-21) for the current turn's input — see P1 step 2.
+History replay and tool-result loading remain (P1 step 4).
 
 Problem: `ArtifactContentPart` is reference-only (id, name, mimeType, size,
 downloadUrl, previewText). A provider that supports native vision/file input
