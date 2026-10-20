@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { getManifest } from "@/config/manifest";
 import type { MemoryModule, ModelModule } from "@/modules";
 import type { OnIntentFallback } from "@/types/agent";
+import type { ArtifactContentResolver } from "@/types/artifact";
 import {
 	type ArtifactContentPart,
 	type CanonicalMessageObject,
@@ -60,6 +61,25 @@ function createFulfillmentResult(params: {
 	};
 }
 
+/**
+ * Model input for one subquery of a multi-intent query: the subquery text
+ * plus the original input's artifact parts. Undefined without artifacts.
+ */
+// ponytail: every subquery receives every attached artifact; route artifacts per subquery if token cost matters
+function createSubqueryModelInput(
+	input: CanonicalMessageObject | undefined,
+	subquery: string,
+): CanonicalMessageObject | undefined {
+	const artifactParts = input?.parts.filter((part) => part.kind === "artifact");
+	if (!input || !artifactParts?.length) {
+		return undefined;
+	}
+	return {
+		...input,
+		parts: [{ kind: "text", text: subquery }, ...artifactParts],
+	};
+}
+
 function createEphemeralModelContextMessage(
 	message: CanonicalMessageObject,
 ): CanonicalMessageObject {
@@ -106,6 +126,7 @@ export class IntentFulfillService {
 		thread: ThreadObject,
 		intent?: Intent,
 		input?: CanonicalMessageObject,
+		resolveArtifactContent?: ArtifactContentResolver,
 	): AsyncGenerator<StreamEvent, void, undefined> {
 		const prompt = await fulfillPrompt(this.memoryModule, intent);
 
@@ -115,6 +136,7 @@ export class IntentFulfillService {
 			input: input ?? createModelInputMessage({ text: query }),
 			thread,
 			systemPrompt: prompt.trim(),
+			resolveArtifactContent,
 		});
 
 		loggers.intent.debug("Intent fulfillment start", {
@@ -156,6 +178,7 @@ export class IntentFulfillService {
 		triggeredIntent: TriggeredIntent,
 		thread: ThreadObject,
 		input?: CanonicalMessageObject,
+		resolveArtifactContent?: ArtifactContentResolver,
 	): AsyncGenerator<StreamEvent> | undefined {
 		const { subquery = "", intent } = triggeredIntent;
 
@@ -174,7 +197,13 @@ export class IntentFulfillService {
 			return this.intentWorkflowFulfilling(triggeredIntent, thread);
 		}
 
-		return this.intentFulfilling(subquery, thread, intent, input);
+		return this.intentFulfilling(
+			subquery,
+			thread,
+			intent,
+			input,
+			resolveArtifactContent,
+		);
 	}
 
 	/**
@@ -237,6 +266,7 @@ export class IntentFulfillService {
 		originalQuery: string,
 		needsAggregation: boolean,
 		input?: CanonicalMessageObject,
+		resolveArtifactContent?: ArtifactContentResolver,
 	): AsyncGenerator<
 		StreamEvent,
 		CanonicalMessageObject | undefined,
@@ -263,11 +293,30 @@ export class IntentFulfillService {
 			if (!triggeredIntent) {
 				return;
 			}
-			yield* this.fulfillSingleIntent(triggeredIntent, thread, input, state);
+			yield* this.fulfillSingleIntent(
+				triggeredIntent,
+				thread,
+				input,
+				state,
+				resolveArtifactContent,
+			);
 		} else if (!needsAggregation) {
-			yield* this.fulfillSequential(intents, thread, state);
+			yield* this.fulfillSequential(
+				intents,
+				thread,
+				state,
+				input,
+				resolveArtifactContent,
+			);
 		} else {
-			yield* this.fulfillWithAggregation(intents, thread, originalQuery, state);
+			yield* this.fulfillWithAggregation(
+				intents,
+				thread,
+				originalQuery,
+				state,
+				input,
+				resolveArtifactContent,
+			);
 		}
 
 		// PII filtering on output before saving to memory (mask mode only)
@@ -330,6 +379,7 @@ export class IntentFulfillService {
 		thread: ThreadObject,
 		input: CanonicalMessageObject | undefined,
 		state: FinalStreamState,
+		resolveArtifactContent?: ArtifactContentResolver,
 	): AsyncGenerator<StreamEvent, void> {
 		const { subquery = "", intent, actionPlan } = triggeredIntent;
 		loggers.intent.info(`Process single intent: ${subquery}, ${intent?.name}`);
@@ -340,7 +390,12 @@ export class IntentFulfillService {
 			yield { event: "thinking_process", data: intentThinking };
 		}
 
-		const stream = this.getIntentStream(triggeredIntent, thread, input);
+		const stream = this.getIntentStream(
+			triggeredIntent,
+			thread,
+			input,
+			resolveArtifactContent,
+		);
 		if (!stream) {
 			return;
 		}
@@ -351,6 +406,8 @@ export class IntentFulfillService {
 		intents: Array<TriggeredIntent>,
 		thread: ThreadObject,
 		state: FinalStreamState,
+		input?: CanonicalMessageObject,
+		resolveArtifactContent?: ArtifactContentResolver,
 	): AsyncGenerator<StreamEvent, void> {
 		for (let i = 0; i < intents.length; i++) {
 			const triggeredIntent = intents[i];
@@ -363,7 +420,12 @@ export class IntentFulfillService {
 				yield { event: "thinking_process", data: intentThinking };
 			}
 
-			const stream = this.getIntentStream(triggeredIntent, thread);
+			const stream = this.getIntentStream(
+				triggeredIntent,
+				thread,
+				createSubqueryModelInput(input, subquery),
+				resolveArtifactContent,
+			);
 			if (!stream) {
 				continue;
 			}
@@ -394,6 +456,8 @@ export class IntentFulfillService {
 		thread: ThreadObject,
 		originalQuery: string,
 		state: FinalStreamState,
+		input?: CanonicalMessageObject,
+		resolveArtifactContent?: ArtifactContentResolver,
 	): AsyncGenerator<StreamEvent, void> {
 		const fulfillmentResults: FulfillmentResult[] = [];
 
@@ -415,7 +479,12 @@ export class IntentFulfillService {
 				yield { event: "thinking_process", data: intentThinking };
 			}
 
-			const stream = this.getIntentStream(triggeredIntent, thread);
+			const stream = this.getIntentStream(
+				triggeredIntent,
+				thread,
+				createSubqueryModelInput(input, subquery),
+				resolveArtifactContent,
+			);
 			if (!stream) {
 				continue;
 			}

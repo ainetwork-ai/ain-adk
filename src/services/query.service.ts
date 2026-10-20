@@ -357,6 +357,13 @@ export class QueryService {
 			queryData.canReadDocument,
 		);
 
+		// Native bytes can't be text-masked or PII-checked, so any PII
+		// filtering limits the model to the (filtered) text fallback.
+		const resolveArtifactContent =
+			piiMode === PIIFilterMode.DISABLED
+				? queryData.resolveArtifactContent
+				: undefined;
+
 		// 3. intent fulfillment (with rewrite step)
 		const stream = this.intentFulfillService.intentFulfill(
 			triggeredIntents,
@@ -364,6 +371,7 @@ export class QueryService {
 			query,
 			needsAggregation,
 			modelInput,
+			resolveArtifactContent,
 		);
 
 		while (true) {

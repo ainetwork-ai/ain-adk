@@ -1,22 +1,15 @@
-import type { ArtifactDownloadResult } from "@/types/artifact.js";
+import type { ArtifactContentResolver } from "@/types/artifact.js";
 import type { ConnectorTool, FetchResponse } from "@/types/connector.js";
 import type { CanonicalMessageObject, ThreadObject } from "@/types/memory.js";
 import type { AssembledToolCall, LLMStream } from "@/types/stream.js";
+
+export type { ArtifactContentResolver };
 
 export type ModelFetchOptions = {
 	reasoning?: "none" | "minimal" | "low" | "medium" | "high";
 	verbosity?: "low" | "medium" | "high";
 	toolChoice?: "auto" | "required";
 };
-
-/**
- * Loads an artifact's bytes for native model input. Bound to the requesting
- * user, so ownership and ready-state checks apply to every load. Loaded bytes
- * must never be logged or attached to persisted messages.
- */
-export type ArtifactContentResolver = (
-	artifactId: string,
-) => Promise<ArtifactDownloadResult>;
 
 export type ModelGenerateMessagesParams = {
 	/** Text fallback for providers that have not migrated to structured input yet */

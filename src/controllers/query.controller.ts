@@ -86,6 +86,8 @@ export class QueryController {
 					displayQuery,
 					documentIds,
 					canReadDocument: documentReadCheck(res),
+					resolveArtifactContent:
+						this.artifactService?.createArtifactContentResolver(userId),
 				},
 			);
 
@@ -148,6 +150,8 @@ export class QueryController {
 						displayQuery,
 						documentIds,
 						canReadDocument: documentReadCheck(res),
+						resolveArtifactContent:
+							this.artifactService?.createArtifactContentResolver(userId),
 					},
 				),
 			onThinkingProcess: async (currentThreadId, data) => {

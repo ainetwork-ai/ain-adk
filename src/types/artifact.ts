@@ -45,3 +45,12 @@ export type ArtifactDownloadResult = {
 	contentLength?: number;
 	metadata?: Record<string, unknown>;
 };
+
+/**
+ * Loads an artifact's bytes for native model input. Bound to the requesting
+ * user, so ownership and ready-state checks apply to every load. Loaded bytes
+ * must never be logged or attached to persisted messages.
+ */
+export type ArtifactContentResolver = (
+	artifactId: string,
+) => Promise<ArtifactDownloadResult>;

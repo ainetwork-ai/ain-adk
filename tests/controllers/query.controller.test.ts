@@ -41,6 +41,7 @@ describe("QueryController", () => {
 			handleQuery,
 		} as any, {
 			resolveQueryInputArtifacts: jest.fn(async (_userId, input) => input),
+			createArtifactContentResolver: jest.fn(),
 		} as any);
 
 		const req = {
@@ -167,6 +168,7 @@ describe("QueryController", () => {
 			} as any,
 			{
 				resolveQueryInputArtifacts,
+				createArtifactContentResolver: jest.fn(),
 			} as any,
 		);
 
@@ -326,5 +328,39 @@ describe("QueryController", () => {
 		await expect(
 			ownerCheck({ documentId: "shared", userId: "other" }),
 		).resolves.toBe(false);
+	});
+
+	it("passes a user-bound artifact loader when the artifact service is configured", async () => {
+		const handleQuery = jest.fn(async function* () {
+			return undefined;
+		});
+		const resolver = jest.fn();
+		const createArtifactContentResolver = jest.fn(() => resolver);
+		const res = {
+			locals: { userId: "user-1" },
+			status: jest.fn().mockReturnValue({ json: jest.fn() }),
+		} as unknown as Response;
+
+		await new QueryController({ handleQuery } as any, {
+			resolveQueryInputArtifacts: jest.fn(async (_userId, input) => input),
+			createArtifactContentResolver,
+		} as any).handleQueryRequest(
+			{ body: { message: "hi" } } as Request,
+			res,
+			jest.fn() as NextFunction,
+		);
+		expect(createArtifactContentResolver).toHaveBeenCalledWith("user-1");
+		expect((handleQuery.mock.calls[0] as any[])[1].resolveArtifactContent).toBe(
+			resolver,
+		);
+
+		await new QueryController({ handleQuery } as any).handleQueryRequest(
+			{ body: { message: "hi" } } as Request,
+			res,
+			jest.fn() as NextFunction,
+		);
+		expect(
+			(handleQuery.mock.calls[1] as any[])[1].resolveArtifactContent,
+		).toBeUndefined();
 	});
 });

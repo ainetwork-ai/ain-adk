@@ -119,6 +119,7 @@ describe("QueryService", () => {
 				schemaVersion: 2,
 				parts: [{ kind: "text", text: "hello there" }],
 			}),
+			undefined,
 		);
 	});
 
@@ -204,8 +205,9 @@ describe("QueryService", () => {
 					}),
 				],
 			}),
-			);
-		});
+			undefined,
+		);
+	});
 
 	it("normalizes legacy stored thread messages before intent processing", async () => {
 		const intentTriggering = jest.fn(async () => ({
@@ -257,6 +259,7 @@ describe("QueryService", () => {
 			{
 				intentFulfill,
 			} as any,
+			undefined,
 		);
 
 		const stream = queryService.handleQuery(
@@ -303,6 +306,7 @@ describe("QueryService", () => {
 			expect.objectContaining({
 				schemaVersion: 2,
 			}),
+			undefined,
 		);
 	});
 });
@@ -534,3 +538,59 @@ describe("QueryService.handleQuery PII mask mode with structured input", () => {
 	});
 });
 
+
+describe("QueryService.handleQuery artifact loader gating", () => {
+	async function run(piiService?: unknown) {
+		const intentFulfill = jest.fn(async function* () {
+			return undefined;
+		});
+		const service = new QueryService(
+			{} as any,
+			{
+				getThreadMemory: () => ({
+					getThread: jest.fn(async () => ({
+						type: ThreadType.CHAT,
+						userId: "user-1",
+						threadId: "thread-1",
+						title: "T",
+						messages: [],
+					})),
+					addMessagesToThread: jest.fn(async () => {}),
+				}),
+				getDocumentMemory: () => undefined,
+			} as any,
+			{
+				intentTriggering: async () => ({
+					intents: [{ subquery: "q" }],
+					needsAggregation: false,
+				}),
+			} as any,
+			{ intentFulfill } as any,
+			piiService as any,
+		);
+		const resolveArtifactContent = jest.fn();
+		await drain(
+			service.handleQuery(
+				{ type: ThreadType.CHAT, userId: "user-1", threadId: "thread-1" },
+				{ query: "이 사진 설명해줘", resolveArtifactContent },
+			),
+		);
+		return {
+			passed: (intentFulfill.mock.calls[0] as any[])[5],
+			resolveArtifactContent,
+		};
+	}
+
+	it("passes the loader to fulfillment when PII filtering is off", async () => {
+		const { passed, resolveArtifactContent } = await run();
+		expect(passed).toBe(resolveArtifactContent);
+	});
+
+	it("drops the loader in MASK mode: native bytes cannot be masked", async () => {
+		const { passed } = await run({
+			getMode: () => PIIFilterMode.MASK,
+			filterText: async (t: string) => t,
+		});
+		expect(passed).toBeUndefined();
+	});
+});

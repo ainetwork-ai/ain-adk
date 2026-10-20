@@ -697,4 +697,112 @@ describe("IntentFulfillService", () => {
 			content: "remote result text",
 		});
 	});
+
+	describe("native artifact input", () => {
+		const artifactPart = {
+			kind: "artifact" as const,
+			artifactId: "art-1",
+			mimeType: "image/png",
+			size: 3,
+		};
+		const modelInput = {
+			messageId: "input-1",
+			role: MessageRole.USER,
+			timestamp: 100,
+			schemaVersion: 2 as const,
+			parts: [{ kind: "text" as const, text: "original" }, artifactPart],
+		};
+		const thread = () => ({
+			userId: "user-1",
+			threadId: "thread-1",
+			type: ThreadType.CHAT,
+			title: "Thread",
+			messages: [],
+		});
+
+		function setup() {
+			// Async on purpose: providers that load bytes return a Promise.
+			const generateMessages = jest.fn(async (_params: any) => []);
+			const modelModule = {
+				getModel: () => ({
+					generateMessages,
+					convertToolsToFunctions: () => [],
+					fetchStreamWithContextMessage: async () => ({
+						async *[Symbol.asyncIterator]() {
+							yield { delta: { content: "reply" } };
+						},
+					}),
+				}),
+				getModelOptions: () => undefined,
+			};
+			const service = new IntentFulfillService(
+				modelModule as any,
+				{
+					getAgentMemory: () => ({ getAgentPrompt: async () => "" }),
+					getThreadMemory: () => ({
+						addMessagesToThread: jest.fn(async () => {}),
+					}),
+				} as any,
+				new ToolCallingService(modelModule as any),
+			);
+			return { service, generateMessages };
+		}
+
+		async function drainResult(stream: AsyncGenerator<any, any>) {
+			while (true) {
+				const result = await stream.next();
+				if (result.done) {
+					return result.value;
+				}
+			}
+		}
+
+		it("passes the loader and input to an async generateMessages (single intent)", async () => {
+			const { service, generateMessages } = setup();
+			const loader = jest.fn();
+			const finalMessage = await drainResult(
+				service.intentFulfill(
+					[{ subquery: "original" }],
+					thread(),
+					"original",
+					false,
+					modelInput,
+					loader,
+				),
+			);
+
+			expect(generateMessages).toHaveBeenCalledWith(
+				expect.objectContaining({
+					input: modelInput,
+					resolveArtifactContent: loader,
+				}),
+			);
+			expect(finalMessage.parts[0]).toEqual({ kind: "text", text: "reply" });
+		});
+
+		it("gives every subquery the attached artifacts and the loader (multi intent)", async () => {
+			const { service, generateMessages } = setup();
+			const loader = jest.fn();
+			await drainResult(
+				service.intentFulfill(
+					[{ subquery: "first" }, { subquery: "second" }],
+					thread(),
+					"original",
+					false,
+					modelInput,
+					loader,
+				),
+			);
+
+			expect(generateMessages).toHaveBeenCalledTimes(2);
+			for (const [i, subquery] of ["first", "second"].entries()) {
+				const params = generateMessages.mock.calls[i][0];
+				expect(params.resolveArtifactContent).toBe(loader);
+				expect(params.input.parts).toEqual([
+					{ kind: "text", text: subquery },
+					artifactPart,
+				]);
+			}
+		});
+	});
 });

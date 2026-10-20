@@ -1,3 +1,4 @@
+import type { ArtifactContentResolver } from "./artifact";
 import type { Document } from "./document";
 
 export type QueryTextInputPart = {
@@ -38,6 +39,9 @@ export type QueryExecutionInput = {
 	/** Read check for attached documents; mirrors GET /api/document/:id.
 	 * Omitted → only the thread owner's documents resolve. */
 	canReadDocument?: (document: Document) => Promise<boolean>;
+	/** Loads attached artifact bytes for native model input, bound to the
+	 * requesting user. Omitted → models only see the text fallback. */
+	resolveArtifactContent?: ArtifactContentResolver;
 };
 
 /**
