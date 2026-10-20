@@ -1,3 +1,4 @@
+import type { ArtifactDownloadResult } from "@/types/artifact.js";
 import type { ConnectorTool, FetchResponse } from "@/types/connector.js";
 import type { CanonicalMessageObject, ThreadObject } from "@/types/memory.js";
 import type { AssembledToolCall, LLMStream } from "@/types/stream.js";
@@ -8,6 +9,15 @@ export type ModelFetchOptions = {
 	toolChoice?: "auto" | "required";
 };
 
+/**
+ * Loads an artifact's bytes for native model input. Bound to the requesting
+ * user, so ownership and ready-state checks apply to every load. Loaded bytes
+ * must never be logged or attached to persisted messages.
+ */
+export type ArtifactContentResolver = (
+	artifactId: string,
+) => Promise<ArtifactDownloadResult>;
+
 export type ModelGenerateMessagesParams = {
 	/** Text fallback for providers that have not migrated to structured input yet */
 	query: string;
@@ -15,6 +25,10 @@ export type ModelGenerateMessagesParams = {
 	input?: CanonicalMessageObject;
 	thread?: ThreadObject;
 	systemPrompt?: string;
+	/** Present when native artifact input is allowed for this call. Providers
+	 * decide per `input` artifact part whether to load it; failures should
+	 * degrade to the text fallback already in `query`. */
+	resolveArtifactContent?: ArtifactContentResolver;
 };
 
 /**
@@ -61,7 +75,9 @@ export abstract class BaseModel<MessageType, FunctionType> {
 	 * @param systemPrompt - Optional system prompt to set context
 	 * @returns Array of messages formatted for the specific model API
 	 */
-	abstract generateMessages(params: ModelGenerateMessagesParams): MessageType[];
+	abstract generateMessages(
+		params: ModelGenerateMessagesParams,
+	): MessageType[] | Promise<MessageType[]>;
 
 	/**
 	 * Appends the assistant's tool-call turn to the message history.

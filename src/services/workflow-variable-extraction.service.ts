@@ -120,7 +120,7 @@ export class WorkflowVariableExtractionService {
 			);
 
 			const modelInstance = this.modelModule.getModel();
-			const messages = modelInstance.generateMessages({
+			const messages = await modelInstance.generateMessages({
 				query: `User request: """${query}"""`,
 				systemPrompt,
 			});

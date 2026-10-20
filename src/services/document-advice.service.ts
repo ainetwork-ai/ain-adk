@@ -46,7 +46,7 @@ export class DocumentAdviceService {
 
 		const model = this.modelModule.getModel();
 		const modelOptions = this.modelModule.getModelOptions();
-		const messages = model.generateMessages({
+		const messages = await model.generateMessages({
 			query: renderedContent,
 			systemPrompt,
 		});

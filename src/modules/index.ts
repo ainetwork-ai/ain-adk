@@ -19,6 +19,7 @@ export type {
 } from "./memory/base.memory.js";
 export { MemoryModule } from "./memory/memory.module.js";
 export {
+	type ArtifactContentResolver,
 	type AssistantToolCallTurn,
 	BaseModel,
 	type ModelFetchOptions,

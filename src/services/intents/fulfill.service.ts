@@ -110,7 +110,7 @@ export class IntentFulfillService {
 		const prompt = await fulfillPrompt(this.memoryModule, intent);
 
 		const modelInstance = this.modelModule.getModel();
-		const messages = modelInstance.generateMessages({
+		const messages = await modelInstance.generateMessages({
 			query,
 			input: input ?? createModelInputMessage({ text: query }),
 			thread,

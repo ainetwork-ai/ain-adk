@@ -1,5 +1,5 @@
 import { StatusCodes } from "http-status-codes";
-import type { ArtifactModule } from "@/modules";
+import type { ArtifactContentResolver, ArtifactModule } from "@/modules";
 import { AinHttpError } from "@/types/agent";
 import type {
 	ArtifactDownloadResult,
@@ -79,6 +79,17 @@ export class ArtifactService {
 	): Promise<ArtifactDownloadResult> {
 		await this.getArtifact(userId, artifactId);
 		return this.getStore().openDownload(artifactId);
+	}
+
+	/** Loader for native model input: owner + ready checks on every load. */
+	public createArtifactContentResolver(
+		userId: string,
+	): ArtifactContentResolver {
+		return async (artifactId) => {
+			const artifact = await this.getArtifact(userId, artifactId);
+			this.assertArtifactReady(artifact);
+			return this.getStore().openDownload(artifactId);
+		};
 	}
 
 	/**

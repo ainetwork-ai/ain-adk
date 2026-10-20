@@ -99,7 +99,7 @@ export class QueryService {
 		try {
 			const modelInstance = this.modelModule.getModel();
 			const modelOptions = this.modelModule.getModelOptions();
-			const messages = modelInstance.generateMessages({
+			const messages = await modelInstance.generateMessages({
 				query,
 				input: createModelInputMessage({ text: query }),
 				systemPrompt: await generateTitlePrompt(this.memoryModule),

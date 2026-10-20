@@ -101,7 +101,7 @@ export class WorkflowTaskRunner {
 		options?: { storeArtifacts?: boolean },
 	): AsyncGenerator<StreamEvent, string, unknown> {
 		const model = this.modelModule.getModel();
-		const messages = model.generateMessages({
+		const messages = await model.generateMessages({
 			query: this.buildTaskPrompt(task, taskResults),
 			systemPrompt:
 				"You execute one local workflow task. Use MCP tools when useful, use the provided previous task results as context, and return only the task result.",

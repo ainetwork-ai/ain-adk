@@ -96,7 +96,7 @@ export class AggregateService {
 			title: "",
 		};
 
-		const messages = modelInstance.generateMessages({
+		const messages = await modelInstance.generateMessages({
 			query,
 			input: createModelInputMessage({ text: query }),
 			thread: emptyThread,

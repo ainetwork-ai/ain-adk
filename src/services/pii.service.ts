@@ -36,7 +36,7 @@ export class PIIService {
 		try {
 			const modelInstance = this.modelModule.getModel("pii-model");
 			const modelOptions = this.modelModule.getModelOptions();
-			const messages = modelInstance.generateMessages({
+			const messages = await modelInstance.generateMessages({
 				query: text,
 				input: createModelInputMessage({ text }),
 				systemPrompt: await piiDetectPrompt(this.memoryModule),
@@ -55,7 +55,7 @@ export class PIIService {
 		try {
 			const modelInstance = this.modelModule.getModel();
 			const modelOptions = this.modelModule.getModelOptions();
-			const messages = modelInstance.generateMessages({
+			const messages = await modelInstance.generateMessages({
 				query: text,
 				input: createModelInputMessage({ text }),
 				systemPrompt: await piiFilterPrompt(this.memoryModule),

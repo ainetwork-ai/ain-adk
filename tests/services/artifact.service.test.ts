@@ -441,4 +441,60 @@ describe("ArtifactService", () => {
 			code: "ARTIFACT_NOT_READY",
 		});
 	});
+
+	describe("createArtifactContentResolver", () => {
+		function setup(artifact: Record<string, unknown>) {
+			const openDownload = jest.fn(async () => ({
+				body: new Uint8Array([1, 2]),
+				mimeType: "image/png",
+			}));
+			const service = new ArtifactService({
+				getStore: () =>
+					({
+						get: jest.fn(async () => ({
+							artifactId: "a1",
+							userId: "u1",
+							status: "ready",
+							name: "photo.png",
+							mimeType: "image/png",
+							size: 2,
+							storageKey: "k",
+							createdAt: 1,
+							...artifact,
+						})),
+						put: jest.fn(),
+						delete: jest.fn(),
+						openDownload,
+					}) as any,
+			} as any);
+			return { service, openDownload };
+		}
+
+		it("returns bytes for the owner's ready artifact", async () => {
+			const { service } = setup({});
+			const resolve = service.createArtifactContentResolver("u1");
+			await expect(resolve("a1")).resolves.toMatchObject({
+				mimeType: "image/png",
+				body: new Uint8Array([1, 2]),
+			});
+		});
+
+		it("rejects another user's artifact without opening it", async () => {
+			const { service, openDownload } = setup({});
+			const resolve = service.createArtifactContentResolver("u2");
+			await expect(resolve("a1")).rejects.toMatchObject({
+				code: "ARTIFACT_ACCESS_DENIED",
+			});
+			expect(openDownload).not.toHaveBeenCalled();
+		});
+
+		it("rejects an artifact that is not ready", async () => {
+			const { service, openDownload } = setup({ status: "processing" });
+			const resolve = service.createArtifactContentResolver("u1");
+			await expect(resolve("a1")).rejects.toMatchObject({
+				code: "ARTIFACT_NOT_READY",
+			});
+			expect(openDownload).not.toHaveBeenCalled();
+		});
+	});
 });

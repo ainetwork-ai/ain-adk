@@ -124,7 +124,7 @@ export class WorkflowResponseComposer {
 		const model = this.modelModule.getModel();
 		const modelOptions = this.modelModule.getModelOptions();
 		const sourceResults = this.getSourceTaskResults(block, taskResults);
-		const messages = model.generateMessages({
+		const messages = await model.generateMessages({
 			query: this.workflowTableService.buildExtractionPrompt(
 				block,
 				serializeTaskResults(sourceResults),
@@ -152,7 +152,7 @@ export class WorkflowResponseComposer {
 		const modelOptions = this.modelModule.getModelOptions();
 		const sourceResults = this.getSourceTaskResults(block, taskResults);
 		const sourceBlocks = this.getSourceRenderedBlocks(block, renderedBlocks);
-		const messages = model.generateMessages({
+		const messages = await model.generateMessages({
 			query: this.workflowGraphService.buildExtractionPrompt(
 				block,
 				serializeTaskResults(sourceResults),
@@ -178,7 +178,7 @@ export class WorkflowResponseComposer {
 		const modelOptions = this.modelModule.getModelOptions();
 		const sourceResults = this.getSourceTaskResults(block, taskResults);
 		const sourceBlocks = this.getSourceRenderedBlocks(block, renderedBlocks);
-		const messages = model.generateMessages({
+		const messages = await model.generateMessages({
 			query: this.buildBlockPrompt(block, sourceResults, sourceBlocks),
 			systemPrompt,
 		});

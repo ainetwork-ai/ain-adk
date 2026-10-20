@@ -172,7 +172,7 @@ export class IntentTriggerService {
 
 		const modelInstance = this.modelModule.getModel();
 		const modelOptions = this.modelModule.getModelOptions();
-		const messages = modelInstance.generateMessages({
+		const messages = await modelInstance.generateMessages({
 			query: triggerMessage,
 			input: createModelInputMessage({ text: triggerMessage }),
 			systemPrompt,
