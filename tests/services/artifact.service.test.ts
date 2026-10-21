@@ -1,3 +1,5 @@
+import ExcelJS from "exceljs";
+import { XLSX_MIME_TYPE } from "@/modules/artifacts/extract-text";
 import { ArtifactService } from "@/services/artifact.service";
 
 describe("ArtifactService", () => {
@@ -495,6 +497,57 @@ describe("ArtifactService", () => {
 				code: "ARTIFACT_NOT_READY",
 			});
 			expect(openDownload).not.toHaveBeenCalled();
+		});
+	});
+
+	describe("text extraction on upload", () => {
+		const makeService = () => {
+			const put = jest.fn(async (input) => ({ artifactId: "a", ...input }));
+			const service = new ArtifactService({
+				getStore: () => ({ put }) as any,
+			} as any);
+			return { put, service };
+		};
+
+		it("attaches previewText for xlsx", async () => {
+			const { put, service } = makeService();
+			const wb = new ExcelJS.Workbook();
+			wb.addWorksheet("S").addRow(["x", 1]);
+			const data = new Uint8Array(await wb.xlsx.writeBuffer());
+			await service.uploadArtifact("u", {
+				name: "a.xlsx",
+				mimeType: XLSX_MIME_TYPE,
+				data,
+			});
+			const arg = put.mock.calls[0][0];
+			expect(arg.previewText.startsWith("# a.xlsx")).toBe(true);
+			expect(arg.previewStatus).toBe("ready");
+		});
+
+		it("marks failed for a corrupt xlsx without rejecting", async () => {
+			const { put, service } = makeService();
+			await expect(
+				service.uploadArtifact("u", {
+					name: "a.xlsx",
+					mimeType: XLSX_MIME_TYPE,
+					data: new Uint8Array([1, 2, 3]),
+				}),
+			).resolves.toBeDefined();
+			const arg = put.mock.calls[0][0];
+			expect(arg.previewStatus).toBe("failed");
+			expect(arg.previewText).toBeUndefined();
+		});
+
+		it("adds nothing for png", async () => {
+			const { put, service } = makeService();
+			await service.uploadArtifact("u", {
+				name: "a.png",
+				mimeType: "image/png",
+				data: new Uint8Array([1]),
+			});
+			const arg = put.mock.calls[0][0];
+			expect("previewText" in arg).toBe(false);
+			expect("previewStatus" in arg).toBe(false);
 		});
 	});
 });

@@ -59,7 +59,10 @@ export class LocalArtifactStore implements IArtifactStore {
 			createdAt: Date.now(),
 		};
 
-		if (isTextLike(input.mimeType)) {
+		if (input.previewText !== undefined || input.previewStatus) {
+			artifact.previewText = input.previewText;
+			artifact.previewStatus = input.previewStatus;
+		} else if (isTextLike(input.mimeType)) {
 			artifact.previewText = new TextDecoder()
 				.decode(data)
 				.slice(0, PREVIEW_MAX_CHARS);

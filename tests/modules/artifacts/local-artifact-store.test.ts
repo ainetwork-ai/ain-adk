@@ -1,3 +1,4 @@
+import { XLSX_MIME_TYPE } from "@/modules/artifacts/extract-text";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -147,5 +148,18 @@ describe("LocalArtifactStore", () => {
 		await expect(store.openDownload("../evil")).rejects.toThrow(
 			"Artifact not found",
 		);
+	});
+
+	it("uses caller-provided previewText/previewStatus", async () => {
+		const artifact = await store.put({
+			name: "a.xlsx",
+			mimeType: XLSX_MIME_TYPE,
+			data: new Uint8Array([1]),
+			previewText: "# a",
+			previewStatus: "ready",
+		});
+		const fetched = await store.get(artifact.artifactId);
+		expect(fetched?.previewText).toBe("# a");
+		expect(fetched?.previewStatus).toBe("ready");
 	});
 });

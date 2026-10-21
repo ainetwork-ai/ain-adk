@@ -36,6 +36,8 @@ export type ArtifactPutInput = {
 	threadId?: string;
 	messageId?: string;
 	metadata?: Record<string, unknown>;
+	previewText?: string;
+	previewStatus?: ArtifactPreviewStatus;
 };
 
 export type ArtifactDownloadResult = {

@@ -1,5 +1,6 @@
 import { StatusCodes } from "http-status-codes";
 import type { ArtifactContentResolver, ArtifactModule } from "@/modules";
+import { extractArtifactText } from "@/modules/artifacts/extract-text.js";
 import { AinHttpError } from "@/types/agent";
 import type {
 	ArtifactDownloadResult,
@@ -164,8 +165,22 @@ export class ArtifactService {
 		input: Omit<ArtifactPutInput, "userId">,
 	): Promise<ArtifactObject> {
 		this.assertUploadAllowed(input);
+		let preview: Pick<ArtifactPutInput, "previewText" | "previewStatus"> = {};
+		try {
+			const previewText = await extractArtifactText(input);
+			if (previewText !== undefined) {
+				preview = { previewText, previewStatus: "ready" };
+			}
+		} catch {
+			loggers.agent.warn("Failed to extract artifact text", {
+				name: input.name,
+				mimeType: input.mimeType,
+			});
+			preview = { previewStatus: "failed" };
+		}
 		return this.getStore().put({
 			...input,
+			...preview,
 			userId,
 		});
 	}
