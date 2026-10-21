@@ -264,6 +264,9 @@ exchanged — but the model still cannot *understand* them. Gaps by layer:
 10. **Client.** Enterprise app: upload UI, `artifact_ready` rendering,
     artifacts on messages, migration to canonical events (unblocks
     `text_chunk` removal).
+    Partial: comcom chat attachment UI (upload chips, attached artifacts on
+    user messages) is done; `artifact_ready` rendering and the canonical
+    event migration remain.
 11. **Real E2E.** All tests are mocked; at least one real-model check of
     "upload image → ask → reference again next turn".
 
@@ -300,7 +303,9 @@ exchanged — but the model still cannot *understand* them. Gaps by layer:
      failures fall back to text; `nativeInput: false` opts a provider out
      (needed for deployments without vision input — an API rejection of
      native content still fails the query, no text-only retry yet)
-3. PDF/Office text extraction, async, PII-filtered (gap 1a)
+3. PDF/Office text extraction, async, PII-filtered (gap 1a). Partial:
+   xlsx/docx synchronous extraction at upload is done (feeds `previewText`,
+   so PII filtering applies); PDF and async extraction remain
 4. history replay + tool-result vision policy with byte budgets (gaps 2, 3, 9)
 5. A2A signed URLs / inline small files, inbound import (gap 6)
 6. un-mocked end-to-end tests: intent→workflow, slot fill stream, template
