@@ -313,7 +313,11 @@ export class QueryService {
 		);
 		const { intents: triggeredIntents, needsAggregation } = triggerResult;
 		loggers.intent.debug("Triggered intents", {
-			triggeredIntents,
+			// subqueries may carry whole attached files
+			triggeredIntents: triggeredIntents.map((t) => ({
+				...t,
+				subquery: t.subquery?.slice(0, 200),
+			})),
 			needsAggregation,
 		});
 
@@ -333,7 +337,8 @@ export class QueryService {
 						.filter((intent) => !!intent.intent)
 						.map((intent) => ({
 							id: intent.intent?.id,
-							subquery: intent.subquery,
+							// omit when it is the whole query (already stored in parts)
+							subquery: intent.subquery === query ? undefined : intent.subquery,
 						})),
 					query: !displayQuery ? undefined : query,
 					documentIds: documentIds?.length ? documentIds : undefined,

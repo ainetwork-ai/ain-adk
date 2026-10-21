@@ -36,6 +36,14 @@ type FinalStreamState = {
 	artifactParts: ArtifactContentPart[];
 };
 
+/** Subqueries may carry whole attached files; never log them in full. */
+const LOG_TEXT_MAX_CHARS = 200;
+function clip(text: string): string {
+	return text.length > LOG_TEXT_MAX_CHARS
+		? `${text.slice(0, LOG_TEXT_MAX_CHARS)}…(${text.length}자)`
+		: text;
+}
+
 function collectArtifactPart(
 	state: FinalStreamState,
 	part: ArtifactContentPart,
@@ -383,8 +391,10 @@ export class IntentFulfillService {
 		resolveArtifactContent?: ArtifactContentResolver,
 	): AsyncGenerator<StreamEvent, void> {
 		const { subquery = "", intent, actionPlan } = triggeredIntent;
-		loggers.intent.info(`Process single intent: ${subquery}, ${intent?.name}`);
-		loggers.intent.info(`Action plan: ${actionPlan}`);
+		loggers.intent.info(
+			`Process single intent: ${clip(subquery)}, ${intent?.name}`,
+		);
+		loggers.intent.info(`Action plan: ${clip(String(actionPlan))}`);
 
 		const intentThinking = this.buildIntentThinkingData(triggeredIntent);
 		if (intentThinking) {
@@ -413,8 +423,8 @@ export class IntentFulfillService {
 		for (let i = 0; i < intents.length; i++) {
 			const triggeredIntent = intents[i];
 			const { subquery = "", intent, actionPlan } = triggeredIntent;
-			loggers.intent.info(`Process query: ${subquery}, ${intent?.name}`);
-			loggers.intent.info(`Action plan: ${actionPlan}`);
+			loggers.intent.info(`Process query: ${clip(subquery)}, ${intent?.name}`);
+			loggers.intent.info(`Action plan: ${clip(String(actionPlan))}`);
 
 			const intentThinking = this.buildIntentThinkingData(triggeredIntent);
 			if (intentThinking) {
@@ -464,8 +474,8 @@ export class IntentFulfillService {
 
 		for (const triggeredIntent of intents) {
 			const { subquery = "", intent, actionPlan } = triggeredIntent;
-			loggers.intent.info(`Process query: ${subquery}, ${intent?.name}`);
-			loggers.intent.info(`Action plan: ${actionPlan}`);
+			loggers.intent.info(`Process query: ${clip(subquery)}, ${intent?.name}`);
+			loggers.intent.info(`Action plan: ${clip(String(actionPlan))}`);
 
 			// Inject previous result into thread context so the next intent can build on it
 			const lastResult = fulfillmentResults[fulfillmentResults.length - 1];

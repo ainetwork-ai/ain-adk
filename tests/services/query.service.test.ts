@@ -594,3 +594,54 @@ describe("QueryService.handleQuery artifact loader gating", () => {
 		expect(passed).toBeUndefined();
 	});
 });
+
+describe("QueryService.handleQuery persisted intent subquery", () => {
+	async function persistedIntents(query: string, subquery: string) {
+		const addMessagesToThread = jest.fn(async () => {});
+		const service = new QueryService(
+			{} as any,
+			{
+				getThreadMemory: () => ({
+					getThread: jest.fn(async () => ({
+						type: ThreadType.CHAT,
+						userId: "user-1",
+						threadId: "thread-1",
+						title: "T",
+						messages: [],
+					})),
+					addMessagesToThread,
+				}),
+				getDocumentMemory: () => undefined,
+			} as any,
+			{
+				intentTriggering: async () => ({
+					intents: [{ subquery, intent: { id: "i1", name: "n" } }],
+					needsAggregation: false,
+				}),
+			} as any,
+			{
+				intentFulfill: async function* () {
+					return undefined;
+				},
+			} as any,
+		);
+		await drain(
+			service.handleQuery(
+				{ type: ThreadType.CHAT, userId: "user-1", threadId: "thread-1" },
+				{ query },
+			),
+		);
+		return ((addMessagesToThread.mock.calls[0] as any[])[2][0] as any).metadata
+			.intents;
+	}
+
+	it("omits the subquery when it equals the full query", async () => {
+		const intents = await persistedIntents("same text", "same text");
+		expect(intents).toEqual([{ id: "i1", subquery: undefined }]);
+	});
+
+	it("keeps a subquery that differs from the query", async () => {
+		const intents = await persistedIntents("full text", "part");
+		expect(intents).toEqual([{ id: "i1", subquery: "part" }]);
+	});
+});

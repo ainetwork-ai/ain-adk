@@ -802,6 +802,28 @@ describe("IntentFulfillService", () => {
 			debug.mockRestore();
 		});
 
+		it("never logs a full long subquery at info level", async () => {
+			const { service } = setup();
+			const marker = "M".repeat(1000);
+			const info = jest.spyOn(loggers.intent, "info");
+			await drainResult(
+				service.intentFulfill(
+					[{ subquery: marker }],
+					thread(),
+					marker,
+					false,
+					modelInput,
+					jest.fn(),
+				),
+			);
+
+			expect(info).toHaveBeenCalled();
+			for (const call of info.mock.calls) {
+				expect(JSON.stringify(call)).not.toContain("M".repeat(300));
+			}
+			info.mockRestore();
+		});
+
 		it("gives every subquery the attached artifacts and the loader (multi intent)", async () => {
 			const { service, generateMessages } = setup();
 			const loader = jest.fn();

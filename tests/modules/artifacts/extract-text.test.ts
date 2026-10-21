@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import ExcelJS from "exceljs";
 import {
 	DOCX_MIME_TYPE,
+	EXTRACT_MAX_UNCOMPRESSED_BYTES,
 	EXTRACTED_TEXT_MAX_CHARS,
 	extractArtifactText,
 	XLSX_MIME_TYPE,
@@ -14,7 +15,37 @@ async function xlsx(rows: ExcelJS.CellValue[][]): Promise<Uint8Array> {
 	return new Uint8Array(await wb.xlsx.writeBuffer());
 }
 
+/** Rewrites the first central-directory entry's uncompressed-size field. */
+function claimUncompressedSize(zip: Uint8Array, size: number): Uint8Array {
+	const buf = Buffer.from(zip);
+	const at = buf.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+	buf.writeUInt32LE(size, at + 24);
+	return new Uint8Array(buf);
+}
+
 describe("extractArtifactText", () => {
+	it("rejects xlsx/docx whose declared uncompressed size exceeds the cap, without parsing", async () => {
+		const huge = EXTRACT_MAX_UNCOMPRESSED_BYTES + 1;
+		const bomb = claimUncompressedSize(await xlsx([["a"]]), huge);
+		await expect(
+			extractArtifactText({ name: "b.xlsx", mimeType: XLSX_MIME_TYPE, data: bomb }),
+		).rejects.toThrow(/압축 해제|uncompressed/i);
+		const docx = claimUncompressedSize(readFileSync("tests/fixtures/sample.docx"), huge);
+		await expect(
+			extractArtifactText({ name: "b.docx", mimeType: DOCX_MIME_TYPE, data: docx }),
+		).rejects.toThrow(/압축 해제|uncompressed/i);
+	});
+
+	it("throws on a non-zip body", async () => {
+		await expect(
+			extractArtifactText({
+				name: "x.xlsx",
+				mimeType: XLSX_MIME_TYPE,
+				data: new Uint8Array([1, 2, 3]),
+			}),
+		).rejects.toThrow();
+	});
+
 	it("extracts xlsx sheets as '## 시트명' + ' | '-joined rows, skipping empty rows, using computed values", async () => {
 		const data = await xlsx([
 			["월", "매출"],
