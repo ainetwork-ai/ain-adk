@@ -407,10 +407,6 @@ export function serializePartForModelFallback(
 }
 
 function serializeArtifactPart(part: ArtifactContentPart): string {
-	if (part.previewText?.trim()) {
-		return part.previewText;
-	}
-
 	const artifactLabel = part.name || part.artifactId;
 	const metadata: string[] = [];
 	if (part.mimeType) {
@@ -420,9 +416,16 @@ function serializeArtifactPart(part: ArtifactContentPart): string {
 		metadata.push(`${part.size} bytes`);
 	}
 
-	return metadata.length > 0
-		? `[Artifact: ${artifactLabel} (${metadata.join(", ")})]`
-		: `[Artifact: ${artifactLabel}]`;
+	const label =
+		metadata.length > 0
+			? `[Artifact: ${artifactLabel} (${metadata.join(", ")})]`
+			: `[Artifact: ${artifactLabel}]`;
+	// Without the label the model takes extracted text for something the user
+	// typed, and reports extraction artifacts (table syntax, truncation) as
+	// properties of the file.
+	return part.previewText?.trim()
+		? `${label}\nText automatically extracted from this attached file (not typed by the user; may be truncated):\n${part.previewText}`
+		: label;
 }
 
 function serializeDataPart(part: DataContentPart): string {

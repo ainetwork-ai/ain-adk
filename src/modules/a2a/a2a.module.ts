@@ -15,10 +15,11 @@ import {
 	CONNECTOR_PROTOCOL_TYPE,
 	type ConnectorTool,
 } from "@/types/connector.js";
-import { ThreadType } from "@/types/memory.js";
+import { type ArtifactContentPart, ThreadType } from "@/types/memory.js";
 import type { StreamEvent } from "@/types/stream.js";
 import {
 	artifactContentPartFromA2AArtifact,
+	createA2AFilePart,
 	extractArtifactPartsFromA2AMessage,
 	serializeA2AMessageForFallback,
 } from "@/utils/a2a.js";
@@ -178,6 +179,7 @@ export class A2AModule {
 		query: string,
 		threadId: string,
 		metadata?: Record<string, unknown>,
+		attachments: ArtifactContentPart[] = [],
 	): Message {
 		const messagePayload: Message = {
 			messageId: randomUUID(),
@@ -194,6 +196,7 @@ export class A2AModule {
 					kind: "text",
 					text: query,
 				},
+				...attachments.flatMap((part) => createA2AFilePart(part) ?? []),
 			],
 			contextId: threadId,
 		};
@@ -238,6 +241,7 @@ export class A2AModule {
 		query: string,
 		threadId: string,
 		metadata?: Record<string, unknown>,
+		attachments?: ArtifactContentPart[],
 	): AsyncGenerator<StreamEvent, string, unknown> {
 		const finalText: string[] = [];
 		const seenArtifactIds = new Set<string>();
@@ -246,7 +250,12 @@ export class A2AModule {
 				finalText.push(value);
 			}
 		};
-		const messagePayload = this.getMessagePayload(query, threadId, metadata);
+		const messagePayload = this.getMessagePayload(
+			query,
+			threadId,
+			metadata,
+			attachments,
+		);
 		const params: MessageSendParams = {
 			message: messagePayload,
 		};
@@ -347,6 +356,7 @@ export class A2AModule {
 		query: string,
 		threadId: string,
 		metadata?: Record<string, unknown>,
+		attachments?: ArtifactContentPart[],
 	): AsyncGenerator<StreamEvent, string, unknown> {
 		let lastError: unknown;
 		for (let attempt = 1; attempt <= A2AModule.MAX_SEND_ATTEMPTS; attempt++) {
@@ -358,6 +368,7 @@ export class A2AModule {
 					query,
 					threadId,
 					metadata,
+					attachments,
 				);
 				let step = await stream.next();
 				while (!step.done) {
@@ -415,6 +426,7 @@ export class A2AModule {
 	 * @param tool - The A2ATool instance to use
 	 * @param query - The message to send to the agent
 	 * @param threadId - The session identifier for context tracking
+	 * @param attachments - Artifacts to send as file parts (need a peer-reachable `downloadUrl`)
 	 * @yields StreamEvent objects for intermediate events
 	 * @returns Final text response from the agent
 	 */
@@ -422,6 +434,7 @@ export class A2AModule {
 		tool: ConnectorTool,
 		query: string,
 		threadId: string,
+		attachments?: ArtifactContentPart[],
 	): AsyncGenerator<StreamEvent, string, unknown> {
 		const connector = this.a2aConnectors.get(tool.connectorName);
 		if (!connector) {
@@ -436,6 +449,8 @@ export class A2AModule {
 				tool.toolName,
 				query,
 				threadId,
+				undefined,
+				attachments,
 			);
 		} catch (error) {
 			// Interactive tool-calling path: surface the failure to the model

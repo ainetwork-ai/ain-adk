@@ -223,7 +223,7 @@ describe("QueryController", () => {
 						},
 					],
 				},
-				query: "Review this file\nQuarterly report preview",
+				query: "Review this file\n[Artifact: report.pdf (application/pdf, 1024 bytes)]\nText automatically extracted from this attached file (not typed by the user; may be truncated):\nQuarterly report preview",
 				displayQuery: undefined,
 				canReadDocument: expect.any(Function),
 			},

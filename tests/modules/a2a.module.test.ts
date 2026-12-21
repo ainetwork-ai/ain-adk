@@ -178,12 +178,12 @@ describe("A2AModule", () => {
 			{
 				event: "text_chunk",
 				data: {
-					delta: "Here is the summary\nArtifact preview",
+					delta: "Here is the summary\n[Artifact: report.pdf (application/pdf, 1024 bytes)]\nText automatically extracted from this attached file (not typed by the user; may be truncated):\nArtifact preview",
 				},
 			},
 		]);
 		expect(result.value).toBe(
-			"[Bot Called A2A Tool peer-tool]\nArtifact preview\nHere is the summary\nArtifact preview",
+			"[Bot Called A2A Tool peer-tool]\n[Artifact: report.pdf (application/pdf, 1024 bytes)]\nText automatically extracted from this attached file (not typed by the user; may be truncated):\nArtifact preview\nHere is the summary\n[Artifact: report.pdf (application/pdf, 1024 bytes)]\nText automatically extracted from this attached file (not typed by the user; may be truncated):\nArtifact preview",
 		);
 	});
 
@@ -243,7 +243,7 @@ describe("A2AModule", () => {
 			{
 				event: "text_chunk",
 				data: {
-					delta: "Direct response\nname,value\nfoo,1",
+					delta: "Direct response\n[Artifact: result.csv (text/csv, 128 bytes)]\nText automatically extracted from this attached file (not typed by the user; may be truncated):\nname,value\nfoo,1",
 				},
 			},
 			{
@@ -260,7 +260,7 @@ describe("A2AModule", () => {
 			},
 		]);
 		expect(result.value).toBe(
-			"[Bot Called A2A Tool peer-tool]\nDirect response\nname,value\nfoo,1",
+			"[Bot Called A2A Tool peer-tool]\nDirect response\n[Artifact: result.csv (text/csv, 128 bytes)]\nText automatically extracted from this attached file (not typed by the user; may be truncated):\nname,value\nfoo,1",
 		);
 	});
 });

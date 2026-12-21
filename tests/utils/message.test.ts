@@ -204,10 +204,10 @@ describe("message utilities", () => {
 		};
 
 		expect(serializeThreadForIntent(thread)).toBe(
-			'User: """Analyze this file"""\nAssistant: """month,revenue\nJan,100"""',
+			'User: """Analyze this file"""\nAssistant: """[Artifact: summary.csv (text/csv)]\nText automatically extracted from this attached file (not typed by the user; may be truncated):\nmonth,revenue\nJan,100"""',
 		);
 		expect(serializeThreadForModelFallback(thread)).toBe(
-			'User: """Analyze this file"""\nAssistant: """month,revenue\nJan,100"""',
+			'User: """Analyze this file"""\nAssistant: """[Artifact: summary.csv (text/csv)]\nText automatically extracted from this attached file (not typed by the user; may be truncated):\nmonth,revenue\nJan,100"""',
 		);
 	});
 

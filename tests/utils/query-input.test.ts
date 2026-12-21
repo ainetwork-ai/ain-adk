@@ -50,7 +50,7 @@ describe("normalizeQueryRequest", () => {
 		);
 
 		expect(result.query).toBe(
-			"Summarize this report\nQuarterly revenue increased by 20 percent.",
+			"Summarize this report\n[Artifact: report.pdf]\nText automatically extracted from this attached file (not typed by the user; may be truncated):\nQuarterly revenue increased by 20 percent.",
 		);
 	});
 

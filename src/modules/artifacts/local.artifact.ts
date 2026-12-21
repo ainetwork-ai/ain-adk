@@ -1,35 +1,61 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type {
 	ArtifactDownloadResult,
 	ArtifactObject,
 	ArtifactPutInput,
 } from "@/types/artifact";
 import type { IArtifactStore } from "./base.artifact.js";
+import { isTextLike } from "./extract-text.js";
 
 const SAFE_ARTIFACT_ID = /^[A-Za-z0-9-]+$/;
 const PREVIEW_MAX_CHARS = 4000;
-const TEXT_LIKE_MIME_TYPES = new Set([
-	"application/json",
-	"application/xml",
-	"application/javascript",
-]);
-
-function isTextLike(mimeType: string): boolean {
-	return mimeType.startsWith("text/") || TEXT_LIKE_MIME_TYPES.has(mimeType);
-}
 
 /**
  * Filesystem-backed artifact store for local development and simple
  * single-node deployments. Each artifact is stored as a binary file plus a
  * JSON metadata sidecar under `baseDir`.
+ *
+ * `shared: true` turns `baseDir` into a shared drive for local multi-agent
+ * testing: agents pointed at the same directory exchange files as `file://`
+ * links. Links never expire and are readable by anyone with access to the
+ * directory, so use a real storage provider outside local development.
  */
 export class LocalArtifactStore implements IArtifactStore {
 	private baseDir: string;
 
-	constructor(options: { baseDir: string }) {
+	public createShareUrl?: IArtifactStore["createShareUrl"];
+	public openShareUrl?: IArtifactStore["openShareUrl"];
+
+	constructor(options: { baseDir: string; shared?: boolean }) {
 		this.baseDir = options.baseDir;
+		if (options.shared) {
+			this.createShareUrl = async (artifactId) =>
+				pathToFileURL(path.resolve(this.binaryPath(artifactId))).href;
+			this.openShareUrl = async (url) => {
+				const artifactId = this.artifactIdFromShareUrl(url);
+				return artifactId && (await this.get(artifactId))
+					? this.openDownload(artifactId)
+					: undefined;
+			};
+		}
+	}
+
+	/** Accepts only `file://<baseDir>/<artifactId>.bin`; anything else is not ours. */
+	private artifactIdFromShareUrl(url: string): string | undefined {
+		let filePath: string;
+		try {
+			filePath = fileURLToPath(url);
+		} catch {
+			return undefined;
+		}
+		const artifactId = path.basename(filePath, ".bin");
+		return SAFE_ARTIFACT_ID.test(artifactId) &&
+			filePath === path.resolve(this.binaryPath(artifactId))
+			? artifactId
+			: undefined;
 	}
 
 	private metadataPath(artifactId: string): string {

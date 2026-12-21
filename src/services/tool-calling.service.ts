@@ -1,13 +1,15 @@
 import { getManifest } from "@/config/manifest";
 import type { A2AModule, MCPModule, ModelModule } from "@/modules";
 import { CONNECTOR_PROTOCOL_TYPE, type ConnectorTool } from "@/types/connector";
-import type { ThreadObject } from "@/types/memory";
+import type { ArtifactContentPart, ThreadObject } from "@/types/memory";
 import type { AssembledToolCall, StreamEvent } from "@/types/stream";
 import { loggers } from "@/utils/logger";
+import { serializePartForModelFallback } from "@/utils/message";
 import {
 	splitAdkToolArgs,
 	truncateThinkingDescription,
 } from "@/utils/tool-args";
+import type { ArtifactService } from "./artifact.service";
 
 export type ToolCallingMode = "all" | "mcp";
 
@@ -28,6 +30,7 @@ export class ToolCallingService {
 		modelModule: ModelModule,
 		a2aModule?: A2AModule,
 		mcpModule?: MCPModule,
+		private readonly artifactService?: ArtifactService,
 	) {
 		this.modelModule = modelModule;
 		this.a2aModule = a2aModule;
@@ -55,6 +58,8 @@ export class ToolCallingService {
 		toolChoice?: "auto" | "required";
 		/** false: MCP binaries are omitted instead of stored (see MCPModule.useTool). */
 		storeArtifacts?: boolean;
+		/** Current-turn artifacts forwarded to A2A agents as shared links. */
+		attachments?: ArtifactContentPart[];
 	}): AsyncGenerator<StreamEvent, { toolCallsExecuted: number }, unknown> {
 		const modelInstance = this.modelModule.getModel();
 		const modelOptions = this.modelModule.getModelOptions();
@@ -180,6 +185,7 @@ export class ToolCallingService {
 					query: params.query,
 					thread: params.thread,
 					storeArtifacts: params.storeArtifacts,
+					attachments: params.attachments,
 				});
 
 				loggers.intent.debug("Tool Result", { toolResult });
@@ -235,6 +241,7 @@ export class ToolCallingService {
 		query: string;
 		thread: ThreadObject;
 		storeArtifacts?: boolean;
+		attachments?: ArtifactContentPart[];
 	}): AsyncGenerator<StreamEvent, string, unknown> {
 		const { selectedTool, toolName, protocolArgs, query, thread } = params;
 
@@ -258,14 +265,59 @@ export class ToolCallingService {
 			selectedTool.protocol === CONNECTOR_PROTOCOL_TYPE.A2A
 		) {
 			loggers.intent.info("A2A tool call", { toolName });
+			// Only links a peer can open are sent: store-issued share URLs, or
+			// absolute URLs a peer handed us earlier in the chain. Relative
+			// URLs (our auth-gated download route) are dropped.
+			const linked = (
+				this.artifactService && params.attachments
+					? await this.artifactService.shareArtifactParts(
+							thread.userId,
+							params.attachments,
+						)
+					: (params.attachments ?? [])
+			).filter((part) =>
+				/^[a-z][a-z0-9+.-]*:\/\//i.test(part.downloadUrl ?? ""),
+			);
+			// The peer reads each linked file itself, so our extracted text is
+			// not sent: neither as part metadata nor inlined in the query.
+			const attachments = linked.map((part) => ({
+				...part,
+				previewText: undefined,
+			}));
+			const peerQuery = linked.reduce(
+				(text, part, index) =>
+					text.replace(serializePartForModelFallback(part), () =>
+						serializePartForModelFallback(attachments[index]),
+					),
+				query,
+			);
 			const a2aStream = this.a2aModule.useTool(
 				selectedTool,
-				query,
+				peerQuery,
 				thread.threadId,
+				attachments,
 			);
+			// [peer's label, label + text read from our imported copy]
+			const imported: [string, string][] = [];
 			let result = await a2aStream.next();
 			while (!result.done) {
 				if (
+					result.value.event === "artifact_ready" &&
+					this.artifactService &&
+					params.storeArtifacts !== false
+				) {
+					// Files the peer returned become this user's own artifacts.
+					const part = await this.artifactService.importSharedArtifact(
+						thread.userId,
+						thread.threadId,
+						result.value.data,
+					);
+					imported.push([
+						serializePartForModelFallback(result.value.data),
+						serializePartForModelFallback(part),
+					]);
+					yield { event: "artifact_ready", data: part };
+				} else if (
 					result.value.event === "thinking_process" ||
 					result.value.event === "artifact_ready"
 				) {
@@ -273,7 +325,11 @@ export class ToolCallingService {
 				}
 				result = await a2aStream.next();
 			}
-			return result.value;
+			// The peer sent links only: give the model what was read from them.
+			return imported.reduce(
+				(text, [from, to]) => text.replace(from, () => to),
+				result.value,
+			);
 		}
 
 		loggers.intent.warn(`Unrecognized tool type: ${selectedTool.protocol}`);
