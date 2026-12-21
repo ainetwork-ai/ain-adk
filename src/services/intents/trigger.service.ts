@@ -131,7 +131,11 @@ export class IntentTriggerService {
 	private modelModule: ModelModule;
 	private memoryModule: MemoryModule;
 
-	constructor(modelModule: ModelModule, memoryModule: MemoryModule) {
+	constructor(
+		modelModule: ModelModule,
+		memoryModule: MemoryModule,
+		private readonly mode?: "single" | "multi",
+	) {
 		this.modelModule = modelModule;
 		this.memoryModule = memoryModule;
 	}
@@ -158,7 +162,10 @@ export class IntentTriggerService {
 			return emptyResult(query);
 		}
 
-		const strategy = isMultiIntentDisabled() ? singleStrategy : multiStrategy;
+		const useSingle =
+			this.mode === "single" ||
+			(this.mode === undefined && isMultiIntentDisabled());
+		const strategy = useSingle ? singleStrategy : multiStrategy;
 		const intentList = intents
 			.map((intent) => `- ${intent.name}: ${intent.description}`)
 			.join("\n");

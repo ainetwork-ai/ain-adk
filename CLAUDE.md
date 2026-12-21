@@ -15,18 +15,17 @@ pnpm install
 
 # Build the project (dual ESM/CJS output)
 pnpm build
-pnpm build:esm  # ESM only
-pnpm build:cjs  # CJS only
 
 # Run tests
 pnpm test
+pnpm test path/to/file.test.ts
 
 # Code quality
 pnpm biome        # Check code
 pnpm biome:write  # Check and auto-fix
 
-# Development mode
-pnpm dev        # Run TypeScript directly with tsx
+# Release
+pnpm release      # release-it
 ```
 
 ## Architecture Overview

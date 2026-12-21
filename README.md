@@ -1,3 +1,5 @@
+<img width="948" height="851" alt="violet" src="https://github.com/user-attachments/assets/21cdd435-6532-4ce5-b0cd-751e76d3bd7b" />
+
 # AI Network Agent Development Kit (AIN-ADK)
 
 A TypeScript library for building AI agents with multi-protocol support including MCP (Model Context Protocol) and A2A (Agent-to-Agent) communication.
@@ -25,9 +27,9 @@ A TypeScript library for building AI agents with multi-protocol support includin
 ```bash
 npm install @ainetwork/adk
 ```
-#### **yarn**
+#### **pnpm**
 ```bash
-yarn add @ainetwork/adk
+pnpm add @ainetwork/adk
 ```
 
 ### Requirements
@@ -78,6 +80,26 @@ Each module can be independently configured and passed to the agent constructor.
 The `MemoryModule` exposes an optional `IDocumentMemory` (`getDocumentMemory()`). When the underlying memory implementation provides it, document storage and the `/api/document` endpoints are enabled; older implementations that omit it remain fully backward compatible.
 
 ### Intent System
+
+An existing authenticated host can run the **full `AINAgent` query lifecycle**
+without starting another HTTP server:
+
+```typescript
+for await (const event of agent.query(
+  { type: ThreadType.CHAT, userId: verifiedUser.id, threadId },
+  { query: userMessage },
+)) {
+  // Forward ADK intent/fulfillment events to the host's existing transport.
+}
+```
+
+`query()` initializes the agent once and uses the same intent triggering,
+fulfillment, aggregation, and memory services as `/query/stream`. The host is
+responsible for authenticating the principal and authorizing the thread before
+calling this API. `onIntentFulfill` optionally binds matched intents to a host's
+controlled execution stream; returning `undefined` preserves built-in
+fulfillment. `onIntentFallback` continues to handle unmatched queries. These
+hooks do not replace the ADK query or memory lifecycle.
 
 The library supports flexible intent triggering modes:
 
@@ -172,21 +194,25 @@ Benefits:
 ### Scripts
 
 ```bash
-# Build commands
-yarn build          # Build both ESM and CJS distributions
+# Install (this repo uses pnpm)
+pnpm install
 
-# Development
-yarn dev            # Run TypeScript directly with tsx
+# Build
+pnpm build          # Build both ESM and CJS distributions (tsup)
 
 # Code quality
-yarn biome          # Check code with Biome
-yarn biome:write    # Check and auto-fix with Biome
+pnpm biome          # Check code with Biome
+pnpm biome:write    # Check and auto-fix with Biome
 
 # Testing
-yarn test           # Run Jest tests
+pnpm test           # Run Jest tests
+pnpm test path/to/file.test.ts
 
 # Clean
-yarn clean          # Remove build artifacts
+pnpm clean          # Remove build artifacts
+
+# Release
+pnpm release        # release-it
 ```
 
 ## Logging System
@@ -349,7 +375,7 @@ const agent = new AINAgent(manifest, {
 1. Follow the established code conventions (tabs, double quotes)
 2. Use TypeScript strict mode
 3. Add appropriate service-specific logging
-4. Run `yarn biome:write` and `yarn test` before submitting
+4. Run `pnpm biome:write` and `pnpm test` before submitting
 5. Maintain the modular architecture
 6. Update JSDoc comments when changing function signatures
 7. Add streaming support when implementing new query handlers

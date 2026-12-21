@@ -5,7 +5,11 @@ import {
 	getMemoryModule,
 	getModelModule,
 } from "@/config/modules";
-import { getOnIntentFallback } from "@/config/options";
+import {
+	getOnIntentFallback,
+	getOnIntentFulfill,
+	getOptions,
+} from "@/config/options";
 import { AgentApiController } from "@/controllers/api/agent.api.controller";
 import { ArtifactApiController } from "@/controllers/api/artifact.api.controller";
 import { DocumentApiController } from "@/controllers/api/document.api.controller";
@@ -79,6 +83,7 @@ class Container {
 			this._intentTriggerService = new IntentTriggerService(
 				getModelModule(),
 				getMemoryModule(),
+				getOptions().intentMode,
 			);
 		}
 		return this._intentTriggerService;
@@ -111,6 +116,7 @@ class Container {
 				getOnIntentFallback(),
 				this.getPIIService(),
 				this.getWorkflowExecutionService(),
+				getOnIntentFulfill(),
 			);
 		}
 		return this._intentFulfillService;
