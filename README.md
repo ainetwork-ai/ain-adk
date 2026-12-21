@@ -68,7 +68,8 @@ interface AINAgentModules {
   modelModule: ModelModule;    // Required - AI model integrations
   memoryModule: MemoryModule;  // Required - thread/intent/workflow storage
   artifactModule?: ArtifactModule; // Optional - artifact storage and download handling
-  // e.g. new ArtifactModule(new LocalArtifactStore({ baseDir: "./artifacts" }),
+  // e.g. new ArtifactModule(new LocalDiskArtifactStore({ baseDir: "./artifacts" }),
+  //        (store from @ainetwork/adk-provider-artifact-localdisk)
   //        { maxSizeBytes: 10_000_000, allowedMimeTypes: ["image/*", "application/pdf"] })
   a2aModule?: A2AModule;       // Optional - agent-to-agent communication
   mcpModule?: MCPModule;       // Optional - MCP server connections

@@ -1,8 +1,6 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import { getArtifactModule } from "@/config/modules";
-import { ArtifactModule, LocalArtifactStore } from "@/modules";
+import { ArtifactModule } from "@/modules";
+import { type TestDrive, TestArtifactStore } from "../helpers/test-artifact-store";
 import { MCPModule } from "@/modules/mcp/mcp.module";
 import { ArtifactService } from "@/services/artifact.service";
 import { CONNECTOR_PROTOCOL_TYPE } from "@/types/connector";
@@ -53,14 +51,12 @@ describe("toResultFile", () => {
 });
 
 describe("large results travel as files", () => {
-	let baseDir: string;
+	let drive: TestDrive;
 	beforeEach(() => {
-		baseDir = mkdtempSync(path.join(tmpdir(), "ain-adk-results-"));
+		drive = new Map();
 	});
-	afterEach(() => rmSync(baseDir, { recursive: true, force: true }));
 
-	const agent = () =>
-		new ArtifactModule(new LocalArtifactStore({ baseDir, shared: true }));
+	const agent = () => new ArtifactModule(new TestArtifactStore(drive, true));
 
 	it("saves an oversized tool result as a file and hands it to the calling agent's user", async () => {
 		// Peer agent: a query tool returns 5,000 rows.
@@ -112,7 +108,7 @@ describe("large results travel as files", () => {
 		const [shared] = await peerService.shareArtifactParts("client-agent", [
 			produced,
 		]);
-		expect(shared.downloadUrl).toMatch(/^file:\/\//);
+		expect(shared.downloadUrl).toMatch(/^mem:\/\//);
 
 		// Caller: the file becomes the end user's own artifact, complete.
 		const caller = agent();

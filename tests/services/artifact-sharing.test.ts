@@ -1,7 +1,3 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
-import { pathToFileURL } from "node:url";
 import ExcelJS from "exceljs";
 import { setManifest } from "@/config/manifest";
 import { XLSX_MIME_TYPE } from "@/modules/artifacts/extract-text";
@@ -9,7 +5,8 @@ import {
 	serializeMessageForModelFallback,
 	serializePartForModelFallback,
 } from "@/utils/message";
-import { ArtifactModule, LocalArtifactStore } from "@/modules";
+import { ArtifactModule } from "@/modules";
+import { type TestDrive, TestArtifactStore } from "../helpers/test-artifact-store";
 import { A2AModule } from "@/modules/a2a/a2a.module";
 import { A2AService } from "@/services/a2a.service";
 import { ArtifactService } from "@/services/artifact.service";
@@ -303,12 +300,12 @@ describe("artifact sharing between agents", () => {
 		expect(JSON.stringify(publish.mock.calls)).not.toContain("FULL-FILE-TEXT");
 	});
 
-	it("exchanges files between two agents over a shared local directory", async () => {
-		const baseDir = mkdtempSync(path.join(tmpdir(), "ain-adk-shared-"));
-		try {
+	it("exchanges files between two agents over a shared drive", async () => {
+		const drive: TestDrive = new Map();
+		{
 			const agent = () =>
 				new ArtifactService(
-					new ArtifactModule(new LocalArtifactStore({ baseDir, shared: true })),
+					new ArtifactModule(new TestArtifactStore(drive, true)),
 				);
 			const sender = agent();
 			const receiver = agent();
@@ -321,21 +318,20 @@ describe("artifact sharing between agents", () => {
 			const [shared] = await sender.shareArtifactParts("user-1", [
 				{ ...artifactPart, artifactId: stored.artifactId },
 			]);
-			expect(shared.downloadUrl).toMatch(/^file:\/\//);
+			expect(shared.downloadUrl).toMatch(/^mem:\/\//);
 
 			// The receiving agent only ever sees the link, as on the A2A wire.
-			writeFileSync(path.join(baseDir, "secret.txt"), "nope");
 			const resolve = receiver.createRemoteArtifactResolver([
 				shared,
 				{
 					...artifactPart,
 					artifactId: "outside",
-					downloadUrl: pathToFileURL("/etc/hosts").href,
+					downloadUrl: "file:///etc/hosts",
 				},
 				{
 					...artifactPart,
 					artifactId: "not-an-artifact",
-					downloadUrl: pathToFileURL(path.join(baseDir, "secret.txt")).href,
+					downloadUrl: "mem://drive/secret",
 				},
 			]);
 			await expect(resolve?.(stored.artifactId)).resolves.toMatchObject({
@@ -347,9 +343,9 @@ describe("artifact sharing between agents", () => {
 				status: 403,
 			});
 
-			// Sharing is opt-in: a plain local store issues no links.
+			// A store without share support issues and opens no links.
 			const plain = new ArtifactService(
-				new ArtifactModule(new LocalArtifactStore({ baseDir })),
+				new ArtifactModule(new TestArtifactStore(drive)),
 			);
 			await expect(
 				plain.shareArtifactParts("user-1", [
@@ -357,17 +353,15 @@ describe("artifact sharing between agents", () => {
 				]),
 			).resolves.toMatchObject([{ downloadUrl: artifactPart.downloadUrl }]);
 			expect(plain.createRemoteArtifactResolver([shared])).toBeUndefined();
-		} finally {
-			rmSync(baseDir, { recursive: true, force: true });
 		}
 	});
 
 	it("leaves text extraction of a linked file to the receiving agent", async () => {
-		const baseDir = mkdtempSync(path.join(tmpdir(), "ain-adk-shared-"));
-		try {
+		const drive: TestDrive = new Map();
+		{
 			const agent = () =>
 				new ArtifactService(
-					new ArtifactModule(new LocalArtifactStore({ baseDir, shared: true })),
+					new ArtifactModule(new TestArtifactStore(drive, true)),
 				);
 			const workbook = new ExcelJS.Workbook();
 			workbook.addWorksheet("Licenses").addRows([
@@ -467,7 +461,7 @@ describe("artifact sharing between agents", () => {
 			expect(sentParts).toMatchObject([
 				{ artifactId: stored.artifactId, previewText: undefined },
 			]);
-			expect(sentParts[0].downloadUrl).toMatch(/^file:\/\//);
+			expect(sentParts[0].downloadUrl).toMatch(/^mem:\/\//);
 
 			// Receiver: reads the original through the link and extracts it.
 			const received = await agent().extractRemoteArtifactText({
@@ -479,8 +473,6 @@ describe("artifact sharing between agents", () => {
 			expect(received.parts[1]).toMatchObject({
 				previewText: expect.stringContaining("left-pad | MIT"),
 			});
-		} finally {
-			rmSync(baseDir, { recursive: true, force: true });
 		}
 	});
 });

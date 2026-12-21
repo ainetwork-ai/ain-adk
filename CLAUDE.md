@@ -58,7 +58,7 @@ pnpm release      # release-it
      - Optional `IScheduleRunMemory` (enables `/api/schedule-runs`)
    - **ArtifactModule** (`src/modules/artifacts/`): Binary artifact storage (optional)
      - `IArtifactStore` abstraction for pluggable storage backends
-     - `LocalArtifactStore`: filesystem implementation (binary + JSON metadata sidecar)
+     - Store implementations live in `ain-adk-providers` (e.g. `@ainetwork/adk-provider-artifact-localdisk`), like memory providers
      - Enables `/api/artifacts` upload/metadata/download/delete routes when configured
    - **MCPModule** (`src/modules/mcp/`): Model Context Protocol client connections (optional)
      - Tool discovery and execution from MCP servers
