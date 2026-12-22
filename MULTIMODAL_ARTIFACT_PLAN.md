@@ -1046,7 +1046,10 @@ Extends the artifact processing pipeline above at step 4 (extraction):
 
 ### Query path
 
-MVP is tool-mediated, not auto-injected:
+MVP is tool-mediated, not auto-injected. The registration path exists:
+`ToolModule.addTool` registers an in-process function as a model tool, and
+its handler receives the requesting `userId`, so a retriever plugs in as a
+`search_knowledge` function tool without further core changes.
 
 - expose a built-in `search_knowledge` tool through the existing
   `ToolCallingService` so the model decides when to retrieve; results flow

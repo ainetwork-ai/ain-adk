@@ -63,6 +63,10 @@ pnpm release      # release-it
    - **MCPModule** (`src/modules/mcp/`): Model Context Protocol client connections (optional)
      - Tool discovery and execution from MCP servers
      - Protocol implementation via stdio
+   - **ToolModule** (`src/modules/tools/`): In-process function tools (optional)
+     - `addTool({ name, description, inputSchema, handler })` registers a function the model can call, alongside MCP/A2A tools
+     - Handlers get the caller's `userId`/`threadId` and an ownership-checked `openArtifact`; use it for retrievers (RAG), file queries, internal SDK calls
+     - Results share the MCP path: oversized ones are saved as a file
    - **A2AModule** (`src/modules/a2a/`): Agent-to-Agent communication (optional)
      - RESTful API for inter-agent communication
      - Agent discovery via well-known endpoints
@@ -110,7 +114,7 @@ pnpm release      # release-it
 7. **Tool Abstraction**
    - `ConnectorTool` type for protocol-agnostic tool representation
    - `IAgentConnector` interface for connector management (MCP/A2A)
-   - `CONNECTOR_PROTOCOL_TYPE` enum for tool source identification
+   - `CONNECTOR_PROTOCOL_TYPE` enum for tool source identification (`MCP`, `A2A`, `FUNCTION`)
 
 8. **Type System** (`src/types/`)
    - `agent.ts`: Agent manifest and configuration types

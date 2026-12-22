@@ -6,6 +6,8 @@ export enum CONNECTOR_PROTOCOL_TYPE {
 	A2A = "A2A",
 	/** Model Context Protocol */
 	MCP = "MCP",
+	/** In-process function registered through ToolModule */
+	FUNCTION = "FUNCTION",
 }
 
 export type ConnectorTool = {

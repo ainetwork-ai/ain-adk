@@ -1,5 +1,5 @@
 import { getManifest } from "@/config/manifest";
-import type { A2AModule, MCPModule, ModelModule } from "@/modules";
+import type { A2AModule, MCPModule, ModelModule, ToolModule } from "@/modules";
 import { CONNECTOR_PROTOCOL_TYPE, type ConnectorTool } from "@/types/connector";
 import type { ArtifactContentPart, ThreadObject } from "@/types/memory";
 import type { AssembledToolCall, StreamEvent } from "@/types/stream";
@@ -31,6 +31,7 @@ export class ToolCallingService {
 		a2aModule?: A2AModule,
 		mcpModule?: MCPModule,
 		private readonly artifactService?: ArtifactService,
+		private readonly toolModule?: ToolModule,
 	) {
 		this.modelModule = modelModule;
 		this.a2aModule = a2aModule;
@@ -43,6 +44,8 @@ export class ToolCallingService {
 	}): Promise<ConnectorTool[]> {
 		const tools: ConnectorTool[] = [];
 		this.mcpModule && tools.push(...this.mcpModule.getTools(params.toolPrompt));
+		this.toolModule &&
+			tools.push(...this.toolModule.getTools(params.toolPrompt));
 		if (params.mode !== "mcp") {
 			this.a2aModule &&
 				tools.push(...(await this.a2aModule.getTools(params.toolPrompt)));
@@ -257,6 +260,26 @@ export class ToolCallingService {
 				userId: thread.userId,
 				threadId: thread.threadId,
 				storeArtifacts: params.storeArtifacts,
+			});
+		}
+
+		if (
+			this.toolModule &&
+			selectedTool.protocol === CONNECTOR_PROTOCOL_TYPE.FUNCTION
+		) {
+			loggers.intent.info("Function tool call", {
+				toolName,
+				toolArgs: protocolArgs,
+			});
+			const artifactService = this.artifactService;
+			return yield* this.toolModule.useTool(selectedTool, protocolArgs, {
+				userId: thread.userId,
+				threadId: thread.threadId,
+				storeArtifacts: params.storeArtifacts,
+				openArtifact:
+					artifactService &&
+					((artifactId) =>
+						artifactService.openDownload(thread.userId, artifactId)),
 			});
 		}
 

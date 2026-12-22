@@ -22,6 +22,7 @@ import type {
 	MCPModule,
 	MemoryModule,
 	ModelModule,
+	ToolModule,
 } from "./modules";
 import { createA2ARouter, createApiRouter, createQueryRouter } from "./routes";
 import { createIntentRouter } from "./routes/intent.routes";
@@ -81,6 +82,7 @@ export class AINAgent {
 	public artifactModule?: ArtifactModule;
 	public a2aModule?: A2AModule;
 	public mcpModule?: MCPModule;
+	public toolModule?: ToolModule;
 	public authz?: AuthzConfig;
 
 	/** Optional fallback handler when intent matching fails */
@@ -97,6 +99,7 @@ export class AINAgent {
 	 * @param modules.artifactModule - Optional module for artifact storage and downloads
 	 * @param modules.a2aModule - Optional module for A2A protocol support
 	 * @param modules.mcpModule - Optional module for MCP server connections
+	 * @param modules.toolModule - Optional module for in-process function tools
 	 * @param modules.memoryModule - Required module for memory management
 	 * @param authScheme - Authentication middleware for securing endpoints
 	 * @param options - Optional configuration options
@@ -111,6 +114,7 @@ export class AINAgent {
 			artifactModule?: ArtifactModule;
 			a2aModule?: A2AModule;
 			mcpModule?: MCPModule;
+			toolModule?: ToolModule;
 			authz?: AuthzConfig;
 		},
 		options?: {
@@ -139,6 +143,7 @@ export class AINAgent {
 		this.artifactModule = modules.artifactModule;
 		this.a2aModule = modules.a2aModule;
 		this.mcpModule = modules.mcpModule;
+		this.toolModule = modules.toolModule;
 		this.memoryModule = modules.memoryModule;
 		this.authModule = modules.authModule;
 		this.authz = modules.authz;
@@ -151,6 +156,7 @@ export class AINAgent {
 			artifactModule: modules.artifactModule,
 			a2aModule: modules.a2aModule,
 			mcpModule: modules.mcpModule,
+			toolModule: modules.toolModule,
 			memoryModule: modules.memoryModule,
 		});
 

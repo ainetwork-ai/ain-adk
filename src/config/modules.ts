@@ -5,6 +5,7 @@ import type {
 	MCPModule,
 	MemoryModule,
 	ModelModule,
+	ToolModule,
 } from "@/modules";
 
 export interface AgentModules {
@@ -14,6 +15,7 @@ export interface AgentModules {
 	artifactModule?: ArtifactModule;
 	a2aModule?: A2AModule;
 	mcpModule?: MCPModule;
+	toolModule?: ToolModule;
 }
 
 let _modules: AgentModules | null = null;
@@ -51,4 +53,8 @@ export function getA2AModule(): A2AModule | undefined {
 
 export function getMCPModule(): MCPModule | undefined {
 	return getModules().mcpModule;
+}
+
+export function getToolModule(): ToolModule | undefined {
+	return getModules().toolModule;
 }
