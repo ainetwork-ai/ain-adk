@@ -4,6 +4,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { WebSocketClientTransport } from "@modelcontextprotocol/sdk/client/websocket.js";
 import { getArtifactModule } from "@/config/modules.js";
+import { EXTRACTED_TEXT_MAX_CHARS } from "@/modules/artifacts/extract-text.js";
 import {
 	CONNECTOR_PROTOCOL_TYPE,
 	type ConnectorTool,
@@ -12,6 +13,7 @@ import type { MCPConfig } from "@/types/mcp.js";
 import type { ArtifactContentPart } from "@/types/memory.js";
 import type { StreamEvent } from "@/types/stream.js";
 import { loggers } from "@/utils/logger.js";
+import { INLINE_RESULT_MAX_CHARS, toResultFile } from "@/utils/result-file.js";
 import { withAdkThinkingArg } from "@/utils/tool-args.js";
 import type { IArtifactStore } from "../artifacts/base.artifact.js";
 import { MCPConnector } from "./mcp.connector.js";
@@ -21,6 +23,14 @@ function safeGetArtifactStore(): IArtifactStore | undefined {
 		return getArtifactModule()?.getStore();
 	} catch {
 		// Modules not initialized (standalone module usage): no artifact storage.
+		return undefined;
+	}
+}
+
+function safeGetArtifactOptions() {
+	try {
+		return getArtifactModule()?.getOptions();
+	} catch {
 		return undefined;
 	}
 }
@@ -269,7 +279,16 @@ export class MCPModule {
 			content.map(async (block, index) => {
 				const binary = extractBinaryBlock(block, toolName, index);
 				if (!binary) {
-					return block;
+					return store
+						? this.replaceLargeTextBlock(
+								toolName,
+								block,
+								index,
+								store,
+								context,
+								events,
+							)
+						: block;
 				}
 
 				const bytes = Buffer.from(binary.data, "base64");
@@ -313,6 +332,75 @@ export class MCPModule {
 			}),
 		);
 		return { content: blocks, events };
+	}
+
+	/**
+	 * Saves an oversized text result as a file (CSV for tabular data) and
+	 * leaves the model a short preview. The complete result reaches the user
+	 * and peer agents as that file, so no row depends on a model copying it.
+	 */
+	private async replaceLargeTextBlock(
+		toolName: string,
+		block: unknown,
+		index: number,
+		store: IArtifactStore,
+		context: { userId?: string; threadId?: string } | undefined,
+		events: StreamEvent[],
+	): Promise<unknown> {
+		const text = (block as { type?: string; text?: unknown })?.text;
+		const options = safeGetArtifactOptions();
+		const limit = options?.inlineResultMaxChars ?? INLINE_RESULT_MAX_CHARS;
+		if (
+			(block as { type?: string })?.type !== "text" ||
+			typeof text !== "string" ||
+			text.length <= limit
+		) {
+			return block;
+		}
+
+		try {
+			const file = toResultFile(
+				text,
+				options?.modelTextMaxChars ?? EXTRACTED_TEXT_MAX_CHARS,
+			);
+			const artifact = await store.put({
+				name: `${toolName}-result-${index}.${file.extension}`,
+				mimeType: file.mimeType,
+				data: file.data,
+				userId: context?.userId,
+				threadId: context?.threadId,
+				previewText: file.preview,
+				previewStatus: "ready",
+			});
+			const part: ArtifactContentPart = {
+				kind: "artifact",
+				artifactId: artifact.artifactId,
+				name: artifact.name,
+				mimeType: artifact.mimeType,
+				size: artifact.size,
+				downloadUrl: `/api/artifacts/${artifact.artifactId}/download`,
+				previewText: file.preview,
+			};
+			events.push({ event: "artifact_ready", data: part });
+			return {
+				type: "text",
+				file: artifact.name,
+				rows: file.rows,
+				columns: file.columns,
+				...(file.complete
+					? { content: file.preview }
+					: { preview: file.preview }),
+				note: file.complete
+					? "The complete result is in `content`; it was also saved as this file, which is attached to the answer as is. Use the content freely, but point to the file instead of reproducing all of its rows."
+					: "The complete result was saved as this file and is attached to the answer as is. Only the preview is shown here: describe the result and point to the file, do not reproduce or reconstruct its rows.",
+			};
+		} catch (error) {
+			loggers.mcp.warn("Failed to store large tool result as a file", {
+				toolName,
+				error,
+			});
+			return block;
+		}
 	}
 
 	/**

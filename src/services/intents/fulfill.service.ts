@@ -167,6 +167,13 @@ export class IntentFulfillService {
 			query,
 			thread,
 			toolChoice: intent?.toolChoice === "required" ? "required" : "auto",
+			// Same gate as native input: bytes leave this agent only when the
+			// request may use them unfiltered (resolver is withheld under PII).
+			attachments: resolveArtifactContent
+				? input?.parts.filter(
+						(part): part is ArtifactContentPart => part.kind === "artifact",
+					)
+				: undefined,
 		});
 
 		let result = await stream.next();

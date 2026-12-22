@@ -137,7 +137,10 @@ export function serializeA2AMessageForFallback(
 	);
 }
 
-function createA2AFilePart(part: ArtifactContentPart): A2AFilePart | undefined {
+/** A2A file part for an artifact; undefined when it has no URL to share. */
+export function createA2AFilePart(
+	part: ArtifactContentPart,
+): A2AFilePart | undefined {
 	if (!part.downloadUrl) {
 		return undefined;
 	}

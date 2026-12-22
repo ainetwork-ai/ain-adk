@@ -70,8 +70,23 @@ describe("extractArtifactText", () => {
 		expect(text).toBe("# 보고.docx\n\n주간 보고\n\n매출 120");
 	});
 
+	it("reads text formats whole, up to the given budget", async () => {
+		const csv = `id,name\n${Array.from({ length: 3_000 }, (_, i) => `${i},고객-${i}`).join("\n")}`;
+		const input = {
+			name: "rows.csv",
+			mimeType: "text/csv; charset=utf-8",
+			data: new TextEncoder().encode(`\uFEFF${csv}`),
+		};
+		expect(await extractArtifactText(input)).toBe(`# rows.csv\n\n${csv}`);
+		expect(await extractArtifactText(input, 100)).toMatch(
+			/^# rows\.csv\n\nid,name\n[\s\S]{0,90}…\(이하 생략, 전체 \d+자\)$/,
+		);
+	});
+
 	it("truncates to EXTRACTED_TEXT_MAX_CHARS with a total-length note", async () => {
-		const data = await xlsx([["a".repeat(25_000)]]);
+		const data = await xlsx([
+			["a".repeat(50_000), "b".repeat(50_000), "c".repeat(50_000)],
+		]);
 		const text = await extractArtifactText({
 			name: "big.xlsx",
 			mimeType: XLSX_MIME_TYPE,

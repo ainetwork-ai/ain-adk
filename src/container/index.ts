@@ -102,6 +102,7 @@ class Container {
 				getModelModule(),
 				getA2AModule(),
 				getMCPModule(),
+				this.getArtifactService(),
 			);
 		}
 		return this._toolCallingService;
@@ -144,7 +145,10 @@ class Container {
 
 	getA2AService(): A2AService {
 		if (!this._a2aService) {
-			this._a2aService = new A2AService(this.getQueryService());
+			this._a2aService = new A2AService(
+				this.getQueryService(),
+				this.getArtifactService(),
+			);
 		}
 		return this._a2aService;
 	}

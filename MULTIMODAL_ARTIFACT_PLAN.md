@@ -1385,6 +1385,18 @@ Completed groundwork in this phase:
 - updated generated agent cards to advertise streaming, structured modes, JSON-RPC transport, and a default query skill
 - added focused tests covering A2A artifact references, direct message-event handling, outbound identity metadata, and agent card generation
 
+File exchange between agents (share links):
+
+- `IArtifactStore` gained optional `createShareUrl` / `openShareUrl`; a store that can issue links lets agents exchange files by link instead of bytes
+- store implementations moved out of core into `ain-adk-providers`, like memory providers: `LocalArtifactStore` is now `LocalDiskArtifactStore` in `@ainetwork/adk-provider-artifact-localdisk`; with `shared: true` it issues `file://` links over a shared directory (the artifact counterpart of memory-inmemory)
+- outbound A2A (tool calls and task replies) sends the link alone, never the file's text; links the peer cannot reach are dropped
+- the receiving agent opens a link only through its own store or an origin listed in `ArtifactModuleOptions.trustedShareOrigins` (no redirects, size caps), and reads the text itself
+- files a peer returns are copied into the caller's store under the requesting user and thread, so they download through the normal authenticated route and are cleaned up with the thread
+- MCP tool text results over `inlineResultMaxChars` (default 20,000) are saved as a file by shape (record arrays as CSV, other JSON as `.json`, otherwise `.txt`) and attached to the answer, so large tables are not relayed through model output
+- a file's text reaches the model whole up to `modelTextMaxChars` (default 100,000); text formats (csv, json, txt) are read directly, xlsx/docx are extracted
+
+Not done yet: a storage provider for agents on different machines (e.g. S3-compatible), working on files larger than the model budget (needs a query/code-execution tool), cleanup of the peer-side original after import, PII filtering of file contents.
+
 ## Phase 12. Workflow Boundary Review
 
 - keep workflow APIs text-only in the first milestone

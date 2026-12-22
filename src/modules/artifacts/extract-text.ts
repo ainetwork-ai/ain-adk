@@ -5,7 +5,24 @@ export const XLSX_MIME_TYPE =
 	"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 export const DOCX_MIME_TYPE =
 	"application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-export const EXTRACTED_TEXT_MAX_CHARS = 20_000;
+/**
+ * Default cap on how much of one file's text the model reads.
+ * ponytail: per-file character budget, not a token count for the model in
+ * use; override with `ArtifactModuleOptions.modelTextMaxChars`, and move to
+ * a per-model token budget if several large files overflow the context.
+ */
+export const EXTRACTED_TEXT_MAX_CHARS = 100_000;
+const TEXT_LIKE_MIME_TYPES = new Set([
+	"application/json",
+	"application/xml",
+	"application/javascript",
+]);
+
+/** True for MIME types whose bytes already are text (csv, json, txt, ...). */
+export function isTextLike(mimeType: string): boolean {
+	const base = mimeType.split(";")[0].trim().toLowerCase();
+	return base.startsWith("text/") || TEXT_LIKE_MIME_TYPES.has(base);
+}
 
 export const EXTRACT_MAX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024;
 
@@ -69,15 +86,28 @@ async function extractXlsx(data: Uint8Array): Promise<string> {
 	return sheets.join("\n\n");
 }
 
+/** True for MIME types `extractArtifactText` can turn into text. */
+export function isTextExtractable(mimeType: string): boolean {
+	return (
+		mimeType === XLSX_MIME_TYPE ||
+		mimeType === DOCX_MIME_TYPE ||
+		isTextLike(mimeType)
+	);
+}
+
 /**
- * Extracts plain text from xlsx/docx. Returns undefined for unsupported
- * MIME types; throws if the file cannot be parsed.
+ * Reads a file as text for the model: xlsx/docx are extracted, text formats
+ * (csv, json, txt, ...) are decoded as they are. Returns undefined for
+ * unsupported MIME types; throws if the file cannot be parsed.
  */
-export async function extractArtifactText(input: {
-	name: string;
-	mimeType: string;
-	data: Uint8Array;
-}): Promise<string | undefined> {
+export async function extractArtifactText(
+	input: {
+		name: string;
+		mimeType: string;
+		data: Uint8Array;
+	},
+	maxChars = EXTRACTED_TEXT_MAX_CHARS,
+): Promise<string | undefined> {
 	let body: string;
 	if (input.mimeType === XLSX_MIME_TYPE || input.mimeType === DOCX_MIME_TYPE) {
 		assertUncompressedSizeWithinCap(input.data);
@@ -89,11 +119,13 @@ export async function extractArtifactText(input: {
 			buffer: Buffer.from(input.data),
 		});
 		body = value.replace(/\n{3,}/g, "\n\n").trim();
+	} else if (isTextLike(input.mimeType)) {
+		body = new TextDecoder().decode(input.data).trim();
 	} else {
 		return undefined;
 	}
 
 	const text = `# ${input.name}\n\n${body}`;
-	if (text.length <= EXTRACTED_TEXT_MAX_CHARS) return text;
-	return `${text.slice(0, EXTRACTED_TEXT_MAX_CHARS)}…(이하 생략, 전체 ${text.length}자)`;
+	if (text.length <= maxChars) return text;
+	return `${text.slice(0, maxChars)}…(이하 생략, 전체 ${text.length}자)`;
 }

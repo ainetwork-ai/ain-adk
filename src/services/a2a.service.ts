@@ -23,6 +23,7 @@ import {
 	createModelInputMessageFromQueryInput,
 	serializeMessageForModelFallback,
 } from "@/utils/message.js";
+import type { ArtifactService } from "./artifact.service.js";
 import type { QueryService } from "./query.service.js";
 
 /**
@@ -33,7 +34,10 @@ export class A2AService implements AgentExecutor {
 	private queryService: QueryService;
 	private canceledTasks: Set<string> = new Set<string>();
 
-	constructor(queryService: QueryService) {
+	constructor(
+		queryService: QueryService,
+		private readonly artifactService?: ArtifactService,
+	) {
 		this.queryService = queryService;
 	}
 
@@ -162,7 +166,7 @@ export class A2AService implements AgentExecutor {
 			isNewTask: !existingTask,
 		});
 
-		const input = createQueryInputFromA2AMessage(userMessage);
+		let input = createQueryInputFromA2AMessage(userMessage);
 		if (input.parts.length === 0) {
 			loggers.server.warn(`Empty message received for task ${taskId}.`);
 			const failureUpdate = this.createTaskStatusUpdateEvent(
@@ -175,13 +179,24 @@ export class A2AService implements AgentExecutor {
 			return;
 		}
 
+		// Files arrive as links only; read their text from the original here.
+		if (this.artifactService) {
+			input = await this.artifactService.extractRemoteArtifactText(input);
+		}
+
 		const query = serializeMessageForModelFallback(
 			createModelInputMessageFromQueryInput({ input }),
 		);
 
 		const stream = this.queryService.handleQuery(
 			{ userId: agentId, type, threadId },
-			{ query, input },
+			{
+				query,
+				input,
+				// Files the peer sent by link; only trusted share origins load.
+				resolveArtifactContent:
+					this.artifactService?.createRemoteArtifactResolver(input.parts),
+			},
 			true,
 		);
 
@@ -204,13 +219,24 @@ export class A2AService implements AgentExecutor {
 				if (event.event === "part_delta" && event.data.part.kind === "text") {
 					finalResponseText += event.data.delta;
 				} else if (event.event === "message_complete") {
-					finalResponseText = serializeMessageForModelFallback(
-						event.data.message,
-					);
-					finalResponseParts = createA2AMessagePartsFromMessage(
-						event.data.message,
-					);
-					finalArtifacts = createA2AArtifactsFromMessage(event.data.message);
+					// Peers cannot use our auth-gated download route: swap in
+					// share URLs where the store can issue them. A linked file
+					// travels as the link alone; the peer reads the text itself.
+					const original = event.data.message.parts;
+					const shared = this.artifactService
+						? await this.artifactService.shareArtifactParts(agentId, original)
+						: original;
+					const message = {
+						...event.data.message,
+						parts: shared.map((part, index) =>
+							part.kind === "artifact" && part !== original[index]
+								? { ...part, previewText: undefined }
+								: part,
+						),
+					};
+					finalResponseText = serializeMessageForModelFallback(message);
+					finalResponseParts = createA2AMessagePartsFromMessage(message);
+					finalArtifacts = createA2AArtifactsFromMessage(message);
 				} else if (event.event === "thinking_process") {
 					const thinkingProcessUpdate = this.createTaskStatusUpdateEvent(
 						taskId,
