@@ -1,6 +1,6 @@
 import { getManifest } from "@/config/manifest";
 import type { MemoryModule, ModelModule } from "@/modules";
-import type { FulfillmentResult, ThreadType } from "@/types/memory";
+import type { FulfillmentResult } from "@/types/memory";
 import type { StreamEvent } from "@/types/stream";
 import aggregatePrompts from "../prompts/aggregate";
 
@@ -66,17 +66,8 @@ export class AggregateService {
 
 		const query = this.buildAggregateQuery(originalQuery, results);
 
-		const emptyThread = {
-			messages: [],
-			userId: "",
-			threadId: "",
-			type: "CHAT" as ThreadType,
-			title: "",
-		};
-
 		const messages = modelInstance.generateMessages({
 			query,
-			thread: emptyThread,
 			systemPrompt: await aggregatePrompts(this.memoryModule),
 		});
 

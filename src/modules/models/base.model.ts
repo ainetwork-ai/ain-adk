@@ -1,5 +1,5 @@
 import type { ConnectorTool, FetchResponse } from "@/types/connector.js";
-import type { ThreadObject } from "@/types/memory.js";
+import type { ContextMessage } from "@/types/model-context.js";
 import type { AssembledToolCall, LLMStream } from "@/types/stream.js";
 
 export type ModelFetchOptions = {
@@ -43,16 +43,18 @@ export interface ToolResultMessage {
  */
 export abstract class BaseModel<MessageType, FunctionType> {
 	/**
-	 * Generates an array of messages from thread and current query.
+	 * Generates an array of messages from history and current query.
+	 * Providers only convert format; the history is already projected
+	 * by `toModelHistory`.
 	 *
 	 * @param query - Current user query
-	 * @param thread - Previous conversation history
+	 * @param history - Projected conversation context, in order
 	 * @param systemPrompt - Optional system prompt to set context
 	 * @returns Array of messages formatted for the specific model API
 	 */
 	abstract generateMessages(params: {
 		query: string;
-		thread?: ThreadObject;
+		history?: ContextMessage[];
 		systemPrompt?: string;
 	}): MessageType[];
 

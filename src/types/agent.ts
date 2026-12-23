@@ -1,10 +1,12 @@
 import type { StatusCodes } from "http-status-codes";
 import type { ThreadObject, TriggeredIntent } from "./memory";
+import type { ContextMessage } from "./model-context";
 import type { StreamEvent } from "./stream";
 
 export type IntentFallbackContext = {
 	triggeredIntent: TriggeredIntent;
 	thread: ThreadObject;
+	history: ContextMessage[];
 };
 
 export type OnIntentFallback = (

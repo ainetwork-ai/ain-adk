@@ -7,6 +7,7 @@ import {
 	ThreadType,
 	type TriggeredIntent,
 } from "@/types/memory";
+import type { TurnContext } from "@/types/model-context";
 import type { StreamEvent } from "@/types/stream";
 
 const THREAD: ThreadObject = {
@@ -56,9 +57,10 @@ function getStream(
 			getIntentStream: (
 				t: TriggeredIntent,
 				thread: ThreadObject,
+				turn: TurnContext,
 			) => AsyncGenerator<StreamEvent>;
 		}
-	).getIntentStream(triggeredIntent, THREAD);
+	).getIntentStream(triggeredIntent, THREAD, { priorResults: [] });
 }
 
 async function collect(stream: AsyncGenerator<StreamEvent>) {

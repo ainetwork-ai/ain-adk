@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { getManifest } from "@/config/manifest";
 import type { MemoryModule, ModelModule } from "@/modules";
 import type { OnIntentFallback, OnIntentFulfill } from "@/types/agent";
@@ -9,9 +8,14 @@ import {
 	type ThreadObject,
 	type TriggeredIntent,
 } from "@/types/memory";
+import type { TurnContext } from "@/types/model-context";
 import type { StreamEvent } from "@/types/stream";
 import { loggers } from "@/utils/logger";
-import { appendTextMessageToThread } from "@/utils/thread-messages";
+import { toModelHistory } from "@/utils/model-context";
+import {
+	appendTextMessageToThread,
+	createTextMessage,
+} from "@/utils/thread-messages";
 import { sanitizeThinkingData } from "@/utils/tool-args";
 import { PIIFilterMode, type PIIService } from "../pii.service";
 import fulfillPrompt from "../prompts/fulfill";
@@ -62,12 +66,14 @@ export class IntentFulfillService {
 	 * @param query - The user's input query
 	 * @param threadId - Thread identifier for context
 	 * @param thread - Previous conversation history
+	 * @param turn - This turn's attached documents and prior intent results
 	 * @param intent - Optional detected intent with custom prompt
 	 * @returns AsyncGenerator yielding StreamEvent objects
 	 */
 	private async *intentFulfilling(
 		query: string,
 		thread: ThreadObject,
+		turn: TurnContext,
 		intent?: Intent,
 	): AsyncGenerator<StreamEvent> {
 		const prompt = await fulfillPrompt(this.memoryModule, intent);
@@ -75,7 +81,7 @@ export class IntentFulfillService {
 		const modelInstance = this.modelModule.getModel();
 		const messages = modelInstance.generateMessages({
 			query,
-			thread,
+			history: toModelHistory(thread, turn),
 			systemPrompt: prompt.trim(),
 		});
 
@@ -117,30 +123,57 @@ export class IntentFulfillService {
 	private getIntentStream(
 		triggeredIntent: TriggeredIntent,
 		thread: ThreadObject,
+		turn: TurnContext,
 	): AsyncGenerator<StreamEvent> | undefined {
 		const { subquery = "", intent } = triggeredIntent;
 
 		if (intent && this.onIntentFulfill) {
-			const stream = this.onIntentFulfill({ triggeredIntent, thread });
+			const stream = this.onIntentFulfill(
+				this.hookContext(triggeredIntent, thread, turn),
+			);
 			if (stream !== undefined) return stream;
 		}
 
 		if (!intent && this.onIntentFallback) {
 			loggers.intent.info("No intent matched, calling fallback handler");
-			const fallbackStream = this.onIntentFallback({
-				triggeredIntent,
-				thread,
-			});
+			const fallbackStream = this.onIntentFallback(
+				this.hookContext(triggeredIntent, thread, turn),
+			);
 			if (fallbackStream !== undefined) {
 				return fallbackStream;
 			}
 		}
 
 		if (intent?.workflowId && this.workflowExecutionService) {
-			return this.intentWorkflowFulfilling(triggeredIntent, thread);
+			return this.intentWorkflowFulfilling(triggeredIntent, thread, turn);
 		}
 
-		return this.intentFulfilling(subquery, thread, intent);
+		return this.intentFulfilling(subquery, thread, turn, intent);
+	}
+
+	/**
+	 * Context handed to host hooks. Hosts read `thread.messages`, so the
+	 * attached documents ride along as a trailing USER message on a copy;
+	 * the stored thread is never touched.
+	 */
+	private hookContext(
+		triggeredIntent: TriggeredIntent,
+		thread: ThreadObject,
+		turn: TurnContext,
+	) {
+		return {
+			triggeredIntent,
+			thread: turn.attachedDocuments
+				? {
+						...thread,
+						messages: [
+							...thread.messages,
+							createTextMessage(MessageRole.USER, turn.attachedDocuments),
+						],
+					}
+				: thread,
+			history: toModelHistory(thread, turn),
+		};
 	}
 
 	/**
@@ -153,11 +186,12 @@ export class IntentFulfillService {
 	private async *intentWorkflowFulfilling(
 		triggeredIntent: TriggeredIntent,
 		thread: ThreadObject,
+		turn: TurnContext,
 	): AsyncGenerator<StreamEvent> {
 		const { subquery = "", intent } = triggeredIntent;
 		const workflowId = intent?.workflowId;
 		if (!workflowId || !this.workflowExecutionService) {
-			yield* this.intentFulfilling(subquery, thread, intent);
+			yield* this.intentFulfilling(subquery, thread, turn, intent);
 			return;
 		}
 
@@ -188,7 +222,7 @@ export class IntentFulfillService {
 			);
 		}
 
-		yield* this.intentFulfilling(subquery, thread, intent);
+		yield* this.intentFulfilling(subquery, thread, turn, intent);
 	}
 
 	/**
@@ -204,6 +238,7 @@ export class IntentFulfillService {
 	 * @param thread - The thread history
 	 * @param originalQuery - The user's original query (for aggregate context)
 	 * @param needsAggregation - Whether the results need to be aggregated
+	 * @param turn - This turn's attached documents and prior intent results
 	 * @returns AsyncGenerator yielding StreamEvent objects
 	 */
 	public async *intentFulfill(
@@ -211,6 +246,7 @@ export class IntentFulfillService {
 		thread: ThreadObject,
 		originalQuery: string,
 		needsAggregation: boolean,
+		turn: TurnContext,
 	): AsyncGenerator<StreamEvent> {
 		const streamStartTime = Date.now();
 		loggers.intentStream.info("Stream session started", {
@@ -242,7 +278,7 @@ export class IntentFulfillService {
 			}
 
 			// Get the stream for this intent
-			const stream = this.getIntentStream(triggeredIntent, thread);
+			const stream = this.getIntentStream(triggeredIntent, thread, turn);
 			if (!stream) {
 				return;
 			}
@@ -272,7 +308,7 @@ export class IntentFulfillService {
 				}
 
 				// Get the stream for this intent
-				const stream = this.getIntentStream(triggeredIntent, thread);
+				const stream = this.getIntentStream(triggeredIntent, thread, turn);
 				if (!stream) {
 					continue;
 				}
@@ -300,14 +336,8 @@ export class IntentFulfillService {
 							yield event;
 						}
 					}
-					// Add intermediate result to thread context for next intent
-					thread.messages.push({
-						messageId: randomUUID(),
-						role: MessageRole.MODEL,
-						timestamp: Date.now(),
-						content: { type: "text", parts: [responseText] },
-						metadata: { isThinking: true },
-					});
+					// Intermediate result becomes context for the next intent
+					turn.priorResults.push(responseText);
 				}
 			}
 		} else {
@@ -320,16 +350,10 @@ export class IntentFulfillService {
 				loggers.intent.info(`Process query: ${subquery}, ${intent?.name}`);
 				loggers.intent.info(`Action plan: ${actionPlan}`);
 
-				// Add previous result to thread context for inference (not stored in memory)
+				// Previous result becomes context for inference (not stored in memory)
 				if (fulfillmentResults.length > 0) {
 					const lastResult = fulfillmentResults[fulfillmentResults.length - 1];
-					thread.messages.push({
-						messageId: randomUUID(),
-						role: MessageRole.MODEL,
-						timestamp: Date.now(),
-						content: { type: "text", parts: [lastResult.response] },
-						metadata: { isThinking: true },
-					});
+					turn.priorResults.push(lastResult.response);
 				}
 
 				const intentThinking = this.buildIntentThinkingData(triggeredIntent);
@@ -338,7 +362,7 @@ export class IntentFulfillService {
 				}
 
 				// Get the stream for this intent
-				const stream = this.getIntentStream(triggeredIntent, thread);
+				const stream = this.getIntentStream(triggeredIntent, thread, turn);
 				if (!stream) {
 					continue;
 				}

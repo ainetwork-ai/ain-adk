@@ -10,6 +10,7 @@ describe("AINAgent embedded query runtime", () => {
   const fulfilled = jest.fn();
   const businessRead = jest.fn(() => { throw new Error("unexpected business data read"); });
   const threads = new Map<string, ThreadObject>();
+  let documentMemory: unknown;
   let agent: AINAgent;
   const workflow = { id: "workflow", name: "workflow", description: "Explicit overtime workflow requests", status: "active" };
   beforeAll(() => {
@@ -24,7 +25,7 @@ describe("AINAgent embedded query runtime", () => {
         getThread: async (userId: string, threadId: string) => structuredClone(threads.get(userId + "|" + threadId)),
         addMessagesToThread: async (userId: string, threadId: string, messages: MessageObject[]) => { threads.get(userId + "|" + threadId)!.messages.push(...messages); },
       }),
-      getDocumentMemory: () => undefined,
+      getDocumentMemory: () => documentMemory,
       getUserWorkflowMemory: businessRead,
       getWorkflowTemplateMemory: businessRead,
     } as unknown as IMemory);
@@ -38,11 +39,11 @@ describe("AINAgent embedded query runtime", () => {
     });
   });
   afterAll(() => { if (originalMode === undefined) delete process.env.DISABLE_MULTI_INTENTS; else process.env.DISABLE_MULTI_INTENTS = originalMode; });
-  async function query(userId: string, query: string) {
+  async function query(userId: string, query: string, documentIds?: string[]) {
     const threadId = "thread-" + userId;
     threads.set(userId + "|" + threadId, { type: ThreadType.CHAT, userId, threadId, title: "fixture", messages: [] });
     const events = [];
-    for await (const event of agent.query({ type: ThreadType.CHAT, userId, threadId }, { query })) events.push(event);
+    for await (const event of agent.query({ type: ThreadType.CHAT, userId, threadId }, { query, documentIds })) events.push(event);
     return { events, thread: threads.get(userId + "|" + threadId)! };
   }
   it("uses ADK fallback and memory without opening a listener or looking up business data", async () => {
@@ -59,7 +60,25 @@ describe("AINAgent embedded query runtime", () => {
     expect(events).toContainEqual({ event: "text_chunk", data: { delta: "승인 전 미리보기" } });
     expect(fulfilled).toHaveBeenCalledTimes(1);
     expect(fulfilled.mock.calls[0][0].thread.userId).toBe("workflow-user");
+    expect(Array.isArray(fulfilled.mock.calls[0][0].history)).toBe(true);
     expect(connect).toHaveBeenCalledTimes(1);
     expect(thread.messages).toHaveLength(2);
+  });
+  it("hands the host executor the attached documents as the last thread message", async () => {
+    documentMemory = { getDocument: async () => ({ documentId: "doc-1", userId: "doc-user", title: "첨부 일지", format: "MARKDOWN", content: "일지 본문", source: "MANUAL", version: 1, createdAt: "t0", updatedAt: "t1" }) };
+    fulfilled.mockClear();
+    fetch.mockResolvedValueOnce({ content: '{"intentName":"workflow"}' });
+    try {
+      const { thread } = await query("doc-user", "초과근무 신청해줘", ["doc-1"]);
+      const context = fulfilled.mock.calls[0][0];
+      const last = context.thread.messages[context.thread.messages.length - 1];
+      expect(last.role).toBe(MessageRole.USER);
+      expect(last.content.parts[0]).toContain("[첨부 문서 1] 제목: 첨부 일지");
+      expect(context.history[context.history.length - 1].text).toContain("일지 본문");
+      // stored thread keeps only the user query and the reply
+      expect(thread.messages).toHaveLength(2);
+    } finally {
+      documentMemory = undefined;
+    }
   });
 });

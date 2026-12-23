@@ -12,8 +12,9 @@ import {
 	type ThreadObject,
 	ThreadType,
 } from "@/types/memory.js";
+import type { TurnContext } from "@/types/model-context";
 import type { StreamEvent } from "@/types/stream";
-import { injectAttachedDocuments } from "@/utils/attached-documents.js";
+import { renderAttachedDocuments } from "@/utils/attached-documents.js";
 import { loggers } from "@/utils/logger.js";
 import { updateRequestContext } from "@/utils/request-context.js";
 import { persistTextMessage } from "@/utils/thread-messages.js";
@@ -236,20 +237,23 @@ export class QueryService {
 			},
 		);
 
-		// Attached documents: resolve fresh content and expose it to fulfillment
-		// only. Injected in-memory (never persisted); triggering above ran on the
-		// short query so the body is immune to subquery rewriting.
+		// Attached documents: resolve fresh content into this turn's context for
+		// fulfillment only (never on the thread, never persisted); triggering
+		// above ran on the short query so the body is immune to subquery rewriting.
 		const piiService = this.piiService;
 		const maskFilter =
 			piiService && piiService.getMode() === PIIFilterMode.MASK
 				? (text: string) => piiService.filterText(text)
 				: undefined;
-		await injectAttachedDocuments(
-			this.memoryModule,
-			thread,
-			documentIds,
-			maskFilter,
-		);
+		const turn: TurnContext = {
+			attachedDocuments: await renderAttachedDocuments(
+				this.memoryModule,
+				thread,
+				documentIds,
+				maskFilter,
+			),
+			priorResults: [],
+		};
 
 		// 3. intent fulfillment (with rewrite step)
 		const stream = this.intentFulfillService.intentFulfill(
@@ -257,6 +261,7 @@ export class QueryService {
 			thread,
 			query,
 			needsAggregation,
+			turn,
 		);
 
 		for await (const event of stream) {
