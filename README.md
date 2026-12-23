@@ -73,6 +73,7 @@ interface AINAgentModules {
   //        { maxSizeBytes: 10_000_000, allowedMimeTypes: ["image/*", "application/pdf"] })
   a2aModule?: A2AModule;       // Optional - agent-to-agent communication
   mcpModule?: MCPModule;       // Optional - MCP server connections
+  toolModule?: ToolModule;     // Optional - in-process function tools (retrievers, file queries, ...)
 }
 ```
 

@@ -34,6 +34,8 @@ Refer to the usage instructions below for each <tool_type>.
        notionApi_API-post-search
 
    Separate rules can be specified under <{MCP_NAME}> for each MCP_NAME.
+
+   Tools without an MCP_NAME prefix are this agent's own built-in tools. Use them the same way.
 </MCP_Tool>
 
 <A2A_Tool>

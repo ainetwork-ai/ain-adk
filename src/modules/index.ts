@@ -26,3 +26,8 @@ export {
 	type ToolResultMessage,
 } from "./models/base.model.js";
 export { ModelModule } from "./models/model.module.js";
+export {
+	type FunctionTool,
+	type FunctionToolContext,
+	ToolModule,
+} from "./tools/tool.module.js";

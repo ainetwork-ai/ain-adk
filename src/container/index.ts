@@ -4,6 +4,7 @@ import {
 	getMCPModule,
 	getMemoryModule,
 	getModelModule,
+	getToolModule,
 } from "@/config/modules";
 import {
 	getOnIntentFallback,
@@ -103,6 +104,7 @@ class Container {
 				getA2AModule(),
 				getMCPModule(),
 				this.getArtifactService(),
+				getToolModule(),
 			);
 		}
 		return this._toolCallingService;
