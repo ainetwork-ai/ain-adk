@@ -20,7 +20,7 @@ export type SSEStreamOptions = {
 };
 
 export async function streamEventsToSSE(
-	req: Request,
+	_req: Request,
 	res: Response,
 	options: SSEStreamOptions,
 ): Promise<void> {
@@ -39,7 +39,10 @@ export async function streamEventsToSSE(
 
 	const abortController = new AbortController();
 	let currentThreadId: string | undefined;
-	req.on("close", () => {
+	// `req` "close" fires once the request body is consumed, not on
+	// disconnect; `res` "close" before the response ended means the client left.
+	res.on("close", () => {
+		if (res.writableEnded) return;
 		abortController.abort();
 		loggers.intentStream.info(`${options.logLabel} client connection closed`, {
 			threadId: currentThreadId,
