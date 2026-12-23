@@ -215,14 +215,23 @@ pnpm release        # release-it
 
 The query pipeline was restructured. Breaking changes:
 
-- `BaseModel.generateMessages({ query, thread, systemPrompt })` now takes `history` instead of `thread`. `history` is the projected model context (`ContextMessage[]` = `{ role, text }`, from `toModelHistory(thread, turn?)`). Code in `onIntentFulfill` / `onIntentFallback` hooks that called `generateMessages({ query, thread })` must pass the `history` from the hook context instead.
+- `BaseModel.generateMessages({ query, thread, systemPrompt })` is now `generateMessages({ query, history?, systemPrompt? })`: it takes `history` instead of `thread`. `history` is the projected model context (`ContextMessage[]` = `{ role, text }`, from `toModelHistory(thread, turn?)`). Code in `onIntentFulfill` / `onIntentFallback` hooks that called `generateMessages({ query, thread })` must pass the `history` from the hook context instead.
 - `IntentTriggerResult.needsAggregation` is removed; the result is `{ intents }`.
 - `FulfillmentResult` is removed.
 - `IAgentMemory.getAggregatePrompt` is removed (there is no aggregation step).
 - `A2AModule.getMessagePayload` takes the connector name as a required third parameter.
-- Hooks receive `history` in their context. In multi mode, earlier executor results are available only through `history`, not `thread.messages`.
+- Hooks receive `history` in their context. In multi mode, matched executors run one after another and each `onIntentFulfill` call happens right before its executor runs, so its `history` ends with the text of the executors that ran before it. Those results are available only through `history`, not `thread.messages`.
 - A cancelled A2A-server task now saves its partial text with `interrupted: true`.
 - `DISABLE_MULTI_INTENTS` / `intentMode` still exist; they now mean "at most one intent" versus "all relevant intents".
+- Custom router prompts (`IAgentMemory.getSingleTriggerPrompt` / `getMultiTriggerPrompt`) must be rewritten for the new output. The router now reads only `{ "intents": [{ "intentName": string, "actionPlan": string }], "actionPlan": string }` — `intents` must be an array; each item needs an `intentName` that names a registered intent; the top-level `actionPlan` is used only when no intent matched (the structured-output schema requires it, the parser does not). Output in the old shape (subqueries, `needsAggregation`, a flat single-intent object) is treated as "no intent matched".
+- `@ainetwork/adk/utils/attached-documents`: `injectAttachedDocuments` is replaced by `renderAttachedDocuments`, which returns the documents as text and no longer mutates the thread.
+- A routing error on a new thread no longer leaves an empty thread behind: the thread is created after routing succeeds (except a workflow thread created with its own `title`, which is created before routing).
+- A2A sub-agents receive a `request` written by the model instead of the user's query verbatim (the user's query is the fallback when the model writes none), and may be asked up to 3 times per agent per turn. A failed call is reported to the model as an error result and may be asked again; it counts toward neither the duplicate guard nor the limit.
+- `A2AModule.useTool` now throws once its retry is exhausted (like `sendTask`) instead of returning the error as text.
+- Tool calls issued in the same model turn run concurrently (calls to the same A2A agent still run one after another). MCP servers and tools with side effects must tolerate concurrent calls.
+- An answer cut off by cancellation (client disconnect, abort, error mid-stream) is saved with the new stored key `metadata.interrupted: true`.
+- In single mode the matched intent's prompt is now wrapped in an `<intent name="…">…</intent>` section at the end of the system prompt (after the agent prompt), the same format multi mode uses for each intent.
+- `/query/stream` now actually stops work when the client disconnects: the abort signal reaches the in-flight model request and workflows, and no further model or tool calls start.
 
 ## Logging System
 

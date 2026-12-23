@@ -6,7 +6,12 @@ export type ModelFetchOptions = {
 	reasoning?: "none" | "minimal" | "low" | "medium" | "high";
 	verbosity?: "low" | "medium" | "high";
 	toolChoice?: "auto" | "required";
-	/** Structured output request; providers that ignore it rely on the prompt. */
+	/**
+	 * Structured output request; providers that ignore it rely on the prompt.
+	 * Schemas must be strict-mode compatible (every property listed in
+	 * `required`, `additionalProperties: false` on every object), because
+	 * providers may enforce strict JSON-schema output.
+	 */
 	responseSchema?: { name: string; schema: Record<string, unknown> };
 	/** Aborts the request when the client goes away. */
 	signal?: AbortSignal;
