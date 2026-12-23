@@ -68,10 +68,12 @@ export class QueryController {
 		await streamEventsToSSE(req, res, {
 			logLabel: "query stream",
 			userId,
-			setup: async () =>
+			setup: async (signal) =>
 				this.queryService.handleQuery(
 					{ type, userId, threadId, workflowId, title },
 					{ query, displayQuery, documentIds },
+					undefined,
+					signal,
 				),
 			onThinkingProcess: async (currentThreadId, data) => {
 				// a2a 호출에 대해서는 데이터베이스에 추가하지 않기 위해 여기서 thread message에 기록

@@ -1,10 +1,11 @@
 import type { MemoryModule, ModelModule } from "@/modules";
 import { QueryService } from "@/services/query.service";
 import { IntentFulfillService } from "@/services/intents/fulfill.service";
-import type { IntentTriggerService } from "@/services/intents/trigger.service";
+import { IntentTriggerService } from "@/services/intents/trigger.service";
 import type { ToolCallingService } from "@/services/tool-calling.service";
 import { MessageRole, type ThreadObject, ThreadType } from "@/types/memory";
 import type { ContextMessage, TurnContext } from "@/types/model-context";
+import { loggers } from "@/utils/logger";
 
 const document = {
 	documentId: "doc-1",
@@ -239,5 +240,88 @@ describe("QueryService.handleQuery model context", () => {
 		const texts = history.map((m) => m.text);
 		expect(texts).toContain("이전 질문");
 		expect(texts.join("\n")).not.toContain("도구 호출 라벨");
+	});
+});
+
+describe("QueryService.handleQuery on a new thread", () => {
+	function makeNewThreadHarness() {
+		const fetchGates: Array<() => void> = [];
+		const fetch = jest.fn(
+			() =>
+				new Promise<{ content: string }>((resolve) => {
+					fetchGates.push(() => resolve({ content: "" }));
+				}),
+		);
+		const modelModule = {
+			getModel: () => ({ fetch, generateMessages: (p: unknown) => [p] }),
+			getModelOptions: () => ({}),
+		} as unknown as ModelModule;
+		const memoryModule = {
+			getThreadMemory: () => ({
+				createThread: jest.fn(async () => undefined),
+				addMessagesToThread: jest.fn(async () => undefined),
+			}),
+			getAgentMemory: () => undefined,
+			getDocumentMemory: () => undefined,
+			getIntentMemory: () => ({
+				listIntents: async () => [
+					{ id: "a", name: "a", description: "a", status: "active" },
+				],
+				getIntentByName: async () => undefined,
+			}),
+		} as unknown as MemoryModule;
+		const intentFulfillService = {
+			intentFulfill: jest.fn(async function* () {
+				yield { event: "text_chunk", data: { delta: "답변" } };
+			}),
+		} as unknown as IntentFulfillService;
+		const service = new QueryService(
+			modelModule,
+			memoryModule,
+			new IntentTriggerService(modelModule, memoryModule, "multi"),
+			intentFulfillService,
+		);
+		return { service, fetch, fetchGates };
+	}
+
+	let warn: jest.SpyInstance;
+	beforeEach(() => {
+		warn = jest
+			.spyOn(loggers.intent, "warn")
+			.mockImplementation(() => loggers.intent);
+	});
+	afterEach(() => warn.mockRestore());
+
+	it("starts title generation and routing together on a new thread", async () => {
+		const h = makeNewThreadHarness();
+		const done = drain(
+			h.service.handleQuery(
+				{ type: ThreadType.CHAT, userId: "u1" },
+				{ query: "새 질문" },
+			),
+		);
+		await new Promise((r) => setImmediate(r));
+		expect(h.fetch).toHaveBeenCalledTimes(2);
+		for (const open of h.fetchGates) open();
+		await done;
+	});
+
+	it("still emits thread_id before any fulfillment event", async () => {
+		const h = makeNewThreadHarness();
+		const events: Array<{ event: string }> = [];
+		const collect = (async () => {
+			for await (const event of h.service.handleQuery(
+				{ type: ThreadType.CHAT, userId: "u1" },
+				{ query: "새 질문" },
+			)) {
+				events.push(event);
+			}
+		})();
+		await new Promise((r) => setImmediate(r));
+		for (const open of h.fetchGates) open();
+		await new Promise((r) => setImmediate(r));
+		for (const open of h.fetchGates) open();
+		await collect;
+		expect(events.map((e) => e.event)).toEqual(["thread_id", "text_chunk"]);
 	});
 });

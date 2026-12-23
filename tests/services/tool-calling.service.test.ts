@@ -17,6 +17,7 @@ import type {
 	StreamChunk,
 	StreamEvent,
 } from "@/types/stream";
+import { loggers } from "@/utils/logger";
 
 type AnyModel = BaseModel<unknown, unknown>;
 
@@ -370,13 +371,95 @@ describe("ToolCallingService", () => {
 			}),
 		);
 
+		// MAX_TOOL_ITERATIONS loop calls + one final tool-less answer call
 		expect(model.fetchStreamWithContextMessage).toHaveBeenCalledTimes(
-			MAX_TOOL_ITERATIONS,
+			MAX_TOOL_ITERATIONS + 1,
 		);
 		expect(model.appendAssistantToolCallTurn).toHaveBeenCalledTimes(
 			MAX_TOOL_ITERATIONS,
 		);
 		expect(result.toolCallsExecuted).toBe(MAX_TOOL_ITERATIONS);
+	});
+
+	it("answers without tools after reaching the iteration cap", async () => {
+		const model = makeModel([
+			...Array.from({ length: MAX_TOOL_ITERATIONS }, (_, i) =>
+				streamOf([toolCallChunk(0, `call_${i}`, "search", '{"q":"x"}')]),
+			),
+			streamOf([textChunk("마무리 답변")]),
+		]);
+		(model.convertToolsToFunctions as jest.Mock).mockReturnValue([
+			{ name: "search" },
+		]);
+		const mcp = {
+			useTool: jest.fn(async () => "x"),
+		} as unknown as MCPModule;
+		const svc = new ToolCallingService(makeModelModule(model), undefined, mcp);
+
+		const { events } = await drain(
+			svc.run({
+				messages: [],
+				tools: [mcpTool("search")],
+				query: "q",
+				thread: makeThread(),
+			}),
+		);
+
+		const calls = (model.fetchStreamWithContextMessage as jest.Mock).mock.calls;
+		expect(calls).toHaveLength(MAX_TOOL_ITERATIONS + 1);
+		expect(calls[MAX_TOOL_ITERATIONS - 1][1]).toEqual([{ name: "search" }]);
+		expect(calls[MAX_TOOL_ITERATIONS][1]).toEqual([]);
+		expect(events.at(-1)).toEqual({
+			event: "text_chunk",
+			data: { delta: "마무리 답변" },
+		});
+	});
+
+	it("passes the abort signal to the model call", async () => {
+		const model = makeModel([streamOf([textChunk("hi")])]);
+		const svc = new ToolCallingService(makeModelModule(model));
+		const controller = new AbortController();
+
+		await drain(
+			svc.run({
+				messages: [],
+				tools: [],
+				query: "q",
+				thread: makeThread(),
+				signal: controller.signal,
+			}),
+		);
+
+		const calls = (model.fetchStreamWithContextMessage as jest.Mock).mock.calls;
+		expect(calls[0][2].signal).toBe(controller.signal);
+	});
+
+	it("stops without another model call when aborted during tool execution", async () => {
+		const model = makeModel([
+			streamOf([toolCallChunk(0, "call_1", "search", "{}")]),
+			streamOf([textChunk("should not be fetched")]),
+		]);
+		const controller = new AbortController();
+		const mcp = {
+			useTool: jest.fn(async () => {
+				controller.abort();
+				return "x";
+			}),
+		} as unknown as MCPModule;
+		const svc = new ToolCallingService(makeModelModule(model), undefined, mcp);
+
+		const { events } = await drain(
+			svc.run({
+				messages: [],
+				tools: [mcpTool("search")],
+				query: "q",
+				thread: makeThread(),
+				signal: controller.signal,
+			}),
+		);
+
+		expect(model.fetchStreamWithContextMessage).toHaveBeenCalledTimes(1);
+		expect(events.some((e) => e.event === "text_chunk")).toBe(false);
 	});
 
 	it("downgrades toolChoice from 'required' to 'auto' after the first round", async () => {
@@ -557,6 +640,9 @@ describe("ToolCallingService", () => {
 				]),
 				streamOf([textChunk("done")]),
 			]);
+			const logError = jest
+				.spyOn(loggers.intent, "error")
+				.mockImplementation(() => loggers.intent);
 			const mcp = {
 				useTool: jest.fn(async (tool: ConnectorTool) => {
 					if (tool.toolName === "bad") throw new Error("exploded");
@@ -587,6 +673,8 @@ describe("ToolCallingService", () => {
 				},
 				{ toolCallId: "id_ok2", toolName: "ok2", content: "result:ok2" },
 			]);
+			expect(logError).toHaveBeenCalledTimes(1);
+			logError.mockRestore();
 		});
 
 		it("emits every tool's thinking_process before any tool output", async () => {
@@ -790,6 +878,89 @@ describe("ToolCallingService", () => {
 					isError: true,
 				},
 			);
+		});
+
+		it("an identical request to the same agent in the same turn is not executed again", async () => {
+			const model = makeModel([
+				streamOf([
+					a2aCall(0, "id_1", "agentX", "same request"),
+					a2aCall(1, "id_2", "agentX", "same request"),
+				]),
+				streamOf([textChunk("done")]),
+			]);
+			const a2a = {
+				useTool: jest.fn(async function* () {
+					return "ok";
+				}),
+			} as unknown as A2AModule;
+			const svc = new ToolCallingService(makeModelModule(model), a2a);
+
+			await drain(
+				svc.run({
+					messages: [],
+					tools: [a2aTool("agentX")],
+					query: "q",
+					thread: makeThread(),
+				}),
+			);
+
+			expect(a2a.useTool).toHaveBeenCalledTimes(1);
+			expect(model.appendToolResult).toHaveBeenNthCalledWith(
+				2,
+				expect.anything(),
+				{
+					toolCallId: "id_2",
+					toolName: "agentX",
+					content:
+						'A2A agent "agentX" was already asked this exact request. Use the earlier answer.',
+					isError: true,
+				},
+			);
+		});
+
+		it("a duplicate does not count toward the per-agent limit", async () => {
+			const model = makeModel([
+				streamOf([
+					a2aCall(0, "id_1", "agentX", "r1"),
+					a2aCall(1, "id_2", "agentX", "r2"),
+					a2aCall(2, "id_3", "agentX", "r1"),
+					a2aCall(3, "id_4", "agentX", "r3"),
+				]),
+				streamOf([textChunk("done")]),
+			]);
+			const a2a = {
+				useTool: jest.fn(async function* () {
+					return "ok";
+				}),
+			} as unknown as A2AModule;
+			const svc = new ToolCallingService(makeModelModule(model), a2a);
+
+			await drain(
+				svc.run({
+					messages: [],
+					tools: [a2aTool("agentX")],
+					query: "q",
+					thread: makeThread(),
+				}),
+			);
+
+			const requests = (a2a.useTool as jest.Mock).mock.calls.map((c) => c[1]);
+			expect(requests).toEqual(["r1", "r2", "r3"]);
+			const results = (model.appendToolResult as jest.Mock).mock.calls.map(
+				(c) => c[1],
+			);
+			expect(results[2]).toEqual({
+				toolCallId: "id_3",
+				toolName: "agentX",
+				content:
+					'A2A agent "agentX" was already asked this exact request. Use the earlier answer.',
+				isError: true,
+			});
+			expect(results[3]).toEqual({
+				toolCallId: "id_4",
+				toolName: "agentX",
+				content: "ok",
+			});
 		});
 
 		it("the 4th call to one agent in a run gets the call-limit error and is not executed", async () => {

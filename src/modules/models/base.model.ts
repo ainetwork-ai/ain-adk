@@ -8,6 +8,8 @@ export type ModelFetchOptions = {
 	toolChoice?: "auto" | "required";
 	/** Structured output request; providers that ignore it rely on the prompt. */
 	responseSchema?: { name: string; schema: Record<string, unknown> };
+	/** Aborts the request when the client goes away. */
+	signal?: AbortSignal;
 };
 
 /**

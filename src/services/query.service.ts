@@ -124,6 +124,8 @@ export class QueryService {
 	 * @param threadMetadata.userId - The user's unique identifier
 	 * @param threadMetadata.threadId - Optional thread identifier
 	 * @param query - The user's input query
+	 * @param isA2A - Called from the A2A server (an unknown threadId creates the thread)
+	 * @param signal - Aborts the fulfillment when the client goes away
 	 * @returns AsyncGenerator yielding StreamEvent objects for SSE
 	 */
 	public async *handleQuery(
@@ -141,6 +143,7 @@ export class QueryService {
 			documentIds?: string[];
 		},
 		isA2A?: boolean,
+		signal?: AbortSignal,
 	): AsyncGenerator<StreamEvent> {
 		const {
 			type,
@@ -187,11 +190,20 @@ export class QueryService {
 		threadId ??= randomUUID();
 		// From here on every log line in this request carries the threadId.
 		updateRequestContext({ threadId });
+		let triggerResult:
+			| Awaited<ReturnType<IntentTriggerService["intentTriggering"]>>
+			| undefined;
 		if (!thread) {
-			const title =
-				type === ThreadType.WORKFLOW && inputTitle
-					? inputTitle
-					: await this.generateTitle(query, options);
+			let title: string;
+			if (type === ThreadType.WORKFLOW && inputTitle) {
+				title = inputTitle;
+			} else {
+				// A new thread has no history, so routing need not wait for it.
+				[title, triggerResult] = await Promise.all([
+					this.generateTitle(query, options),
+					this.intentTriggerService.intentTriggering(query, undefined),
+				]);
+			}
 			const metadata: ThreadMetadata = (await threadMemory?.createThread(
 				type,
 				userId,
@@ -207,8 +219,8 @@ export class QueryService {
 			};
 		}
 
-		// 2. intent triggering
-		const triggerResult = await this.intentTriggerService.intentTriggering(
+		// 2. intent triggering (already done above for a new, untitled thread)
+		triggerResult ??= await this.intentTriggerService.intentTriggering(
 			query,
 			thread,
 		);
@@ -258,6 +270,7 @@ export class QueryService {
 			thread,
 			query,
 			turn,
+			signal,
 		);
 
 		for await (const event of stream) {

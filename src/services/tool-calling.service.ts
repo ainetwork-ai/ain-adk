@@ -67,22 +67,25 @@ export class ToolCallingService {
 		query: string;
 		thread: ThreadObject;
 		toolChoice?: "auto" | "required";
+		/** Checked before each model call and tool execution; aborted → return. */
+		signal?: AbortSignal;
 	}): AsyncGenerator<StreamEvent, { toolCallsExecuted: number }, unknown> {
+		const { signal } = params;
 		const modelInstance = this.modelModule.getModel();
 		const modelOptions = this.modelModule.getModelOptions();
 		// Per connector: the trimmed requests already sent in this run.
 		const a2aRequests = new Map<string, Set<string>>();
 		let executed = 0;
 		let isFirstCall = true;
-		let iteration = 0;
 
-		for (; iteration < MAX_TOOL_ITERATIONS; iteration++) {
+		for (let iteration = 0; iteration < MAX_TOOL_ITERATIONS; iteration++) {
+			if (signal?.aborted) return { toolCallsExecuted: executed };
 			const functions = modelInstance.convertToolsToFunctions(params.tools);
 			const toolChoice =
 				isFirstCall && params.toolChoice === "required" && functions.length > 0
 					? ("required" as const)
 					: ("auto" as const);
-			const options = { ...modelOptions, toolChoice };
+			const options = { ...modelOptions, toolChoice, signal };
 			const responseStream = await modelInstance.fetchStreamWithContextMessage(
 				params.messages,
 				functions,
@@ -211,6 +214,7 @@ export class ToolCallingService {
 				executed += 1;
 			}
 
+			if (signal?.aborted) return { toolCallsExecuted: executed };
 			for (const lane of a2aLanes.values()) {
 				units.push(this.runJobs(lane, results, params.thread));
 			}
@@ -225,13 +229,23 @@ export class ToolCallingService {
 			}
 		}
 
-		if (iteration >= MAX_TOOL_ITERATIONS) {
-			loggers.intent.warn("Tool calling loop reached max iterations cap", {
-				threadId: params.thread.threadId,
-				maxIterations: MAX_TOOL_ITERATIONS,
-			});
-		}
+		loggers.intent.warn("Tool calling loop reached max iterations cap", {
+			threadId: params.thread.threadId,
+			maxIterations: MAX_TOOL_ITERATIONS,
+		});
+		if (signal?.aborted) return { toolCallsExecuted: executed };
 
+		// One last call without tools so the user still gets an answer.
+		const finalStream = await modelInstance.fetchStreamWithContextMessage(
+			params.messages,
+			[],
+			{ ...modelOptions, toolChoice: "auto", signal },
+		);
+		for await (const chunk of finalStream) {
+			if (chunk.delta?.content) {
+				yield { event: "text_chunk", data: { delta: chunk.delta.content } };
+			}
+		}
 		return { toolCallsExecuted: executed };
 	}
 

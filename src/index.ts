@@ -292,9 +292,12 @@ export class AINAgent {
 	public async *query(
 		threadMetadata: Parameters<QueryService["handleQuery"]>[0],
 		queryData: Parameters<QueryService["handleQuery"]>[1],
+		signal?: AbortSignal,
 	): AsyncGenerator<StreamEvent> {
 		await this.initialize();
-		yield* container.getQueryService().handleQuery(threadMetadata, queryData);
+		yield* container
+			.getQueryService()
+			.handleQuery(threadMetadata, queryData, undefined, signal);
 	}
 
 	public async start(port: number): Promise<void> {

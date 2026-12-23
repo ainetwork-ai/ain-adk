@@ -73,4 +73,39 @@ describe("mergeGenerators", () => {
 		await expect(done).rejects.toThrow("boom");
 		expect(events).toEqual(["fail-1", "other-1", "other-2"]);
 	});
+
+	it("closes unfinished generators when the consumer stops early", async () => {
+		const gate = deferred();
+		const closed: string[] = [];
+		const after: string[] = [];
+		async function* ready() {
+			try {
+				yield "ready-1";
+				yield "ready-2";
+				after.push("ready");
+			} finally {
+				closed.push("ready");
+			}
+		}
+		async function* waiting() {
+			try {
+				await gate.promise;
+				yield "waiting-1";
+				after.push("waiting");
+			} finally {
+				closed.push("waiting");
+			}
+		}
+
+		const merged = mergeGenerators([ready(), waiting()]);
+		expect(await merged.next()).toEqual({ value: "ready-1", done: false });
+		await merged.return([]);
+		await flush();
+		expect(closed).toEqual(["ready"]);
+
+		gate.resolve();
+		await flush();
+		expect(closed).toEqual(["ready", "waiting"]);
+		expect(after).toEqual([]);
+	});
 });

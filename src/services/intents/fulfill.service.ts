@@ -14,7 +14,6 @@ import {
 import type { TurnContext } from "@/types/model-context";
 import type { StreamEvent } from "@/types/stream";
 import { loggers } from "@/utils/logger";
-import { mergeGenerators } from "@/utils/merge-streams";
 import { toModelHistory } from "@/utils/model-context";
 import {
 	appendTextMessageToThread,
@@ -66,9 +65,12 @@ export class IntentFulfillService {
 	 *    - no matched intent: the `onIntentFallback` stream, else a loop without intent prompts;
 	 *    - one matched intent that is an executor: its stream is the response
 	 *      (a workflow failing before its first event falls back to the loop);
-	 *    - otherwise: executors run first, their text becomes `turn.priorResults`,
-	 *      their other events pass through; then one loop over the prompt intents.
+	 *    - otherwise: executors run one after another in matched order, their
+	 *      text becomes `turn.priorResults`, their other events pass through;
+	 *      then one loop over the prompt intents.
 	 * 3. Saves the streamed text as one MODEL message (PII-masked in MASK mode).
+	 *    A run that was aborted, threw, or was closed by the consumer saves its
+	 *    partial text (if any) with `metadata.interrupted: true`; errors rethrow.
 	 *
 	 * An "executor" is an intent answered by its own stream: `onIntentFulfill`
 	 * returned one, or it maps to a workflow and the workflow service exists.
@@ -77,7 +79,7 @@ export class IntentFulfillService {
 	 * @param thread - The thread history
 	 * @param originalQuery - The user's query, sent to the tool loop
 	 * @param turn - This turn's attached documents and prior executor results
-	 * @param signal - Passed to workflow executors
+	 * @param signal - Passed to workflow executors and the tool loop
 	 * @returns AsyncGenerator yielding StreamEvent objects
 	 */
 	public async *intentFulfill(
@@ -106,45 +108,69 @@ export class IntentFulfillService {
 
 		let finalResponseText = "";
 		let collectionName: string | undefined;
-		for await (const event of this.respond(
-			intents,
-			thread,
-			originalQuery,
-			turn,
-			signal,
-		)) {
-			if (event.event === "text_chunk" && event.data.delta) {
-				finalResponseText += event.data.delta;
-			} else if (event.event === "collection_name") {
-				collectionName = event.data.name;
-			}
-			yield event;
-		}
-
-		// PII filtering on output before saving to memory (mask mode only)
-		if (this.piiService?.getMode() === PIIFilterMode.MASK) {
-			finalResponseText = await this.piiService.filterText(finalResponseText);
-		}
-
-		// Save final response to memory
+		let completed = false;
 		try {
+			for await (const event of this.respond(
+				intents,
+				thread,
+				originalQuery,
+				turn,
+				signal,
+			)) {
+				if (event.event === "text_chunk" && event.data.delta) {
+					finalResponseText += event.data.delta;
+				} else if (event.event === "collection_name") {
+					collectionName = event.data.name;
+				}
+				yield event;
+			}
+			completed = !signal?.aborted;
+		} finally {
+			// Runs once on every path: completion, error, abort, consumer return().
+			if (completed || finalResponseText) {
+				await this.saveResponse(
+					thread,
+					finalResponseText,
+					collectionName,
+					!completed,
+				);
+			}
+			const streamEndTime = Date.now();
+			loggers.intentStream.info("Stream session completed", {
+				threadId: thread.threadId,
+				interrupted: !completed,
+				duration: `${streamEndTime - streamStartTime}ms`,
+				endTime: new Date(streamEndTime).toISOString(),
+			});
+		}
+	}
+
+	/** Saves the response as one MODEL message (PII-masked in MASK mode). */
+	private async saveResponse(
+		thread: ThreadObject,
+		text: string,
+		collectionName: string | undefined,
+		interrupted: boolean,
+	): Promise<void> {
+		try {
+			const content =
+				this.piiService?.getMode() === PIIFilterMode.MASK
+					? await this.piiService.filterText(text)
+					: text;
+			const metadata = {
+				...(collectionName && { collectionName }),
+				...(interrupted && { interrupted: true }),
+			};
 			await appendTextMessageToThread(
 				this.memoryModule,
 				thread,
 				MessageRole.MODEL,
-				finalResponseText,
-				collectionName ? { collectionName } : undefined,
+				content,
+				Object.keys(metadata).length > 0 ? metadata : undefined,
 			);
 		} catch (error) {
 			loggers.intentStream.error("Error adding message to thread", error);
 		}
-
-		const streamEndTime = Date.now();
-		loggers.intentStream.info("Stream session completed", {
-			threadId: thread.threadId,
-			duration: `${streamEndTime - streamStartTime}ms`,
-			endTime: new Date(streamEndTime).toISOString(),
-		});
 	}
 
 	/** Chooses the executors / loop for this turn and streams their events. */
@@ -166,7 +192,7 @@ export class IntentFulfillService {
 				yield* fallback;
 				return;
 			}
-			yield* this.toolLoop(query, thread, turn, []);
+			yield* this.toolLoop(query, thread, turn, [], signal);
 			return;
 		}
 
@@ -181,23 +207,28 @@ export class IntentFulfillService {
 		if (matched.length === 1 && running.length === 1) {
 			const completed = yield* running[0].stream;
 			if (completed !== false) return;
-			yield* this.toolLoop(query, thread, turn, [matched[0].intent as Intent]);
+			yield* this.toolLoop(
+				query,
+				thread,
+				turn,
+				[matched[0].intent as Intent],
+				signal,
+			);
 			return;
 		}
 
+		// One after another: two executors may call the same A2A agent on this thread.
 		const fellBack = new Set<TriggeredIntent>();
-		const outcomes = yield* mergeGenerators(
-			running.map(({ stream }) => this.withheldText(stream)),
-		);
-		for (const [i, { text, completed }] of outcomes.entries()) {
-			if (!completed) fellBack.add(running[i].triggeredIntent);
+		for (const { triggeredIntent, stream } of running) {
+			const { text, completed } = yield* this.withheldText(stream);
+			if (!completed) fellBack.add(triggeredIntent);
 			else if (text) turn.priorResults.push(text);
 		}
 
 		const promptIntents = executors
 			.filter((e) => !e.stream || fellBack.has(e.triggeredIntent))
 			.map((e) => e.triggeredIntent.intent as Intent);
-		yield* this.toolLoop(query, thread, turn, promptIntents);
+		yield* this.toolLoop(query, thread, turn, promptIntents, signal);
 	}
 
 	/**
@@ -320,6 +351,7 @@ export class IntentFulfillService {
 		thread: ThreadObject,
 		turn: TurnContext,
 		intents: Intent[],
+		signal?: AbortSignal,
 	): AsyncGenerator<StreamEvent> {
 		const prompt = await fulfillPrompt(this.memoryModule, intents);
 
@@ -348,6 +380,7 @@ export class IntentFulfillService {
 			toolChoice: intents.some((i) => i.toolChoice === "required")
 				? "required"
 				: "auto",
+			signal,
 		});
 
 		const result = yield* stream;

@@ -43,12 +43,14 @@ type RunParams = {
 		query: string;
 	}>;
 	toolChoice?: string;
+	signal?: AbortSignal;
 };
 
 function build(options?: {
 	onIntentFallback?: OnIntentFallback;
 	onIntentFulfill?: OnIntentFulfill;
 	workflow?: () => AsyncGenerator<StreamEvent>;
+	loop?: () => AsyncGenerator<StreamEvent, { toolCallsExecuted: number }>;
 }) {
 	const runs: RunParams[] = [];
 	const modelModule = {
@@ -65,6 +67,7 @@ function build(options?: {
 		getTools: jest.fn(async () => []),
 		run: jest.fn(async function* (params: RunParams) {
 			runs.push(params);
+			if (options?.loop) return yield* options.loop();
 			yield text("루프 응답");
 			return { toolCallsExecuted: 0 };
 		}),
@@ -103,6 +106,7 @@ function build(options?: {
 async function fulfill(
 	ctx: ReturnType<typeof build>,
 	intents: TriggeredIntent[],
+	signal?: AbortSignal,
 ) {
 	const events: StreamEvent[] = [];
 	for await (const event of ctx.service.intentFulfill(
@@ -110,6 +114,7 @@ async function fulfill(
 		ctx.thread,
 		QUERY,
 		{ priorResults: [] },
+		signal,
 	)) {
 		events.push(event);
 	}
@@ -124,6 +129,17 @@ function savedTexts(ctx: ReturnType<typeof build>) {
 			Array<{ role: MessageRole; content: { parts: string[] } }>,
 		];
 		return { role: messages[0].role, text: messages[0].content.parts[0] };
+	});
+}
+
+function savedMetadata(ctx: ReturnType<typeof build>) {
+	return ctx.addMessagesToThread.mock.calls.map((call) => {
+		const [, , messages] = call as unknown as [
+			string,
+			string,
+			Array<{ metadata?: Record<string, unknown> }>,
+		];
+		return messages[0].metadata;
 	});
 }
 
@@ -335,8 +351,8 @@ describe("IntentFulfillService.intentFulfill", () => {
 			(async () => {
 				for await (const event of ctx.service.intentFulfill(
 					[
-						{ subquery: QUERY, intent: intent("bad") },
 						{ subquery: QUERY, intent: intent("good") },
+						{ subquery: QUERY, intent: intent("bad") },
 					],
 					ctx.thread,
 					QUERY,
@@ -351,25 +367,33 @@ describe("IntentFulfillService.intentFulfill", () => {
 		expect(ctx.runs).toHaveLength(0);
 	});
 
-	it("executor events are emitted as they arrive, before slower executors finish", async () => {
+	it("executors run one after another, their events emitted as they arrive", async () => {
 		let release!: () => void;
 		const gate = new Promise<void>((r) => {
 			release = r;
 		});
-		async function* slow(): AsyncGenerator<StreamEvent> {
+		const log: string[] = [];
+		async function* first(): AsyncGenerator<StreamEvent> {
+			log.push("start:first");
+			yield DOC_EVENT;
 			await gate;
-			yield text("느린 결과");
+			yield text("첫 결과");
+			log.push("end:first");
+		}
+		async function* second(): AsyncGenerator<StreamEvent> {
+			log.push("start:second");
+			yield text("둘째 결과");
 		}
 		const ctx = build({
 			onIntentFulfill: ({ triggeredIntent }) =>
-				triggeredIntent.intent?.name === "slow" ? slow() : workflowOf(DOC_EVENT),
+				triggeredIntent.intent?.name === "first" ? first() : second(),
 		});
 		const events: StreamEvent[] = [];
 		const done = (async () => {
 			for await (const event of ctx.service.intentFulfill(
 				[
-					{ subquery: QUERY, intent: intent("slow") },
-					{ subquery: QUERY, intent: intent("fast") },
+					{ subquery: QUERY, intent: intent("first") },
+					{ subquery: QUERY, intent: intent("second") },
 				],
 				ctx.thread,
 				QUERY,
@@ -380,8 +404,91 @@ describe("IntentFulfillService.intentFulfill", () => {
 		})();
 		await new Promise((r) => setImmediate(r));
 		expect(events).toContainEqual(DOC_EVENT);
+		expect(log).toEqual(["start:first"]);
 		release();
 		await done;
-		expect(ctx.runs).toHaveLength(1);
+		expect(log).toEqual(["start:first", "end:first", "start:second"]);
+		expect(ctx.runs[0].messages[0].history).toEqual([
+			{ role: MessageRole.MODEL, text: "첫 결과" },
+			{ role: MessageRole.MODEL, text: "둘째 결과" },
+		]);
+	});
+
+	it("saves partial text once with interrupted:true when aborted", async () => {
+		const controller = new AbortController();
+		const ctx = build({
+			loop: async function* () {
+				yield text("부분 답변");
+				controller.abort();
+				return { toolCallsExecuted: 0 };
+			},
+		});
+		await fulfill(ctx, [{ subquery: QUERY, intent: intent("sales") }], controller.signal);
+		expect(ctx.runs[0].signal).toBe(controller.signal);
+		expect(ctx.addMessagesToThread).toHaveBeenCalledTimes(1);
+		expect(savedTexts(ctx)).toEqual([
+			{ role: MessageRole.MODEL, text: "부분 답변" },
+		]);
+		expect(savedMetadata(ctx)[0]?.interrupted).toBe(true);
+	});
+
+	it("saves partial text once with interrupted:true when the consumer closes the stream", async () => {
+		const ctx = build({
+			loop: async function* () {
+				yield text("부분 답변");
+				yield text("나머지");
+				return { toolCallsExecuted: 0 };
+			},
+		});
+		const stream = ctx.service.intentFulfill(
+			[{ subquery: QUERY, intent: intent("sales") }],
+			ctx.thread,
+			QUERY,
+			{ priorResults: [] },
+		);
+		for await (const event of stream) {
+			if (event.event === "text_chunk") break;
+		}
+		expect(ctx.addMessagesToThread).toHaveBeenCalledTimes(1);
+		expect(savedTexts(ctx)).toEqual([
+			{ role: MessageRole.MODEL, text: "부분 답변" },
+		]);
+		expect(savedMetadata(ctx)[0]?.interrupted).toBe(true);
+	});
+
+	it("saves partial text and rethrows when the loop throws", async () => {
+		const ctx = build({
+			loop: async function* () {
+				yield text("부분 답변");
+				throw new Error("model failed");
+			},
+		});
+		await expect(
+			fulfill(ctx, [{ subquery: QUERY, intent: intent("sales") }]),
+		).rejects.toThrow("model failed");
+		expect(ctx.addMessagesToThread).toHaveBeenCalledTimes(1);
+		expect(savedTexts(ctx)).toEqual([
+			{ role: MessageRole.MODEL, text: "부분 답변" },
+		]);
+		expect(savedMetadata(ctx)[0]?.interrupted).toBe(true);
+	});
+
+	it("saves nothing when interrupted before any text", async () => {
+		const controller = new AbortController();
+		const ctx = build({
+			loop: async function* () {
+				controller.abort();
+				return { toolCallsExecuted: 0 };
+			},
+		});
+		await fulfill(ctx, [{ subquery: QUERY, intent: intent("sales") }], controller.signal);
+		expect(ctx.addMessagesToThread).not.toHaveBeenCalled();
+	});
+
+	it("a completed run has no interrupted flag", async () => {
+		const ctx = build();
+		await fulfill(ctx, [{ subquery: QUERY, intent: intent("sales") }]);
+		expect(ctx.addMessagesToThread).toHaveBeenCalledTimes(1);
+		expect(savedMetadata(ctx)[0]?.interrupted).toBeUndefined();
 	});
 });
