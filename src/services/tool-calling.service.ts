@@ -135,6 +135,8 @@ export class ToolCallingService {
 				toolCalls: assembledToolCalls,
 			});
 
+			if (signal?.aborted) return { toolCallsExecuted: executed };
+
 			// Results by call position; units run concurrently, results are
 			// appended in call order once every unit has finished.
 			const results: ToolResult[] = [];
@@ -214,7 +216,6 @@ export class ToolCallingService {
 				executed += 1;
 			}
 
-			if (signal?.aborted) return { toolCallsExecuted: executed };
 			for (const lane of a2aLanes.values()) {
 				units.push(this.runJobs(lane, results, params.thread));
 			}

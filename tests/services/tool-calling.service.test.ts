@@ -462,6 +462,40 @@ describe("ToolCallingService", () => {
 		expect(events.some((e) => e.event === "text_chunk")).toBe(false);
 	});
 
+	it("neither announces nor counts tools when aborted before they run", async () => {
+		const controller = new AbortController();
+		const toolTurn = streamOf([toolCallChunk(0, "call_1", "search", "{}")]);
+		const abortingTurn: LLMStream = {
+			[Symbol.asyncIterator]() {
+				const it = toolTurn[Symbol.asyncIterator]();
+				return {
+					async next() {
+						const r = await it.next();
+						if (r.done) controller.abort();
+						return r;
+					},
+				};
+			},
+		};
+		const model = makeModel([abortingTurn]);
+		const mcp = { useTool: jest.fn() } as unknown as MCPModule;
+		const svc = new ToolCallingService(makeModelModule(model), undefined, mcp);
+
+		const { events, result } = await drain(
+			svc.run({
+				messages: [],
+				tools: [mcpTool("search")],
+				query: "q",
+				thread: makeThread(),
+				signal: controller.signal,
+			}),
+		);
+
+		expect(events.some((e) => e.event === "thinking_process")).toBe(false);
+		expect(result.toolCallsExecuted).toBe(0);
+		expect(mcp.useTool).not.toHaveBeenCalled();
+	});
+
 	it("downgrades toolChoice from 'required' to 'auto' after the first round", async () => {
 		const model = makeModel([
 			streamOf([toolCallChunk(0, "call_1", "search", "{}")]),
