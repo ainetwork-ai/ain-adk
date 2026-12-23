@@ -1,0 +1,145 @@
+import type { BaseModel, MemoryModule, ModelModule } from "@/modules";
+import { IntentTriggerService } from "@/services/intents/trigger.service";
+import {
+	MessageRole,
+	type MessageObject,
+	type ThreadObject,
+	ThreadType,
+} from "@/types/memory";
+import { loggers } from "@/utils/logger";
+
+const a = { id: "a", name: "a", description: "intent a", status: "active" };
+const b = { id: "b", name: "b", description: "intent b", status: "active" };
+const query = "a 와 b 를 알려줘";
+
+function setup(content: string, mode?: "single" | "multi") {
+	const fetch = jest.fn(async () => ({ content }));
+	const generateMessages = jest.fn((input: unknown) => [input]);
+	const modelModule = {
+		getModel: () =>
+			({ fetch, generateMessages }) as unknown as BaseModel<unknown, unknown>,
+		getModelOptions: () => ({}),
+	} as unknown as ModelModule;
+	const byName = new Map([
+		["a", a],
+		["b", b],
+	]);
+	const memoryModule = {
+		getAgentMemory: () => undefined,
+		getIntentMemory: () => ({
+			listIntents: async () => [a, b],
+			getIntentByName: async (name: string) => byName.get(name),
+		}),
+	} as unknown as MemoryModule;
+	const service = new IntentTriggerService(modelModule, memoryModule, mode);
+	return { service, fetch, generateMessages };
+}
+
+const routed = (...names: string[]) =>
+	JSON.stringify({
+		intents: names.map((intentName) => ({ intentName, actionPlan: "plan" })),
+		actionPlan: "top",
+	});
+
+describe("IntentTriggerService", () => {
+	let warn: jest.SpyInstance;
+	beforeEach(() => {
+		warn = jest
+			.spyOn(loggers.intent, "warn")
+			.mockImplementation(() => loggers.intent);
+	});
+	afterEach(() => warn.mockRestore());
+
+	it("multi: returns every matched intent with the original query as subquery", async () => {
+		const { service } = setup(routed("a", "b"), "multi");
+		const { intents } = await service.intentTriggering(query, undefined);
+		expect(intents.map((i) => i.intent?.name)).toEqual(["a", "b"]);
+		expect(intents.every((i) => i.subquery === query)).toBe(true);
+		expect(intents[0].actionPlan).toBe("plan");
+	});
+
+	it("single: keeps only the first intent", async () => {
+		const { service } = setup(routed("a", "b"), "single");
+		const { intents } = await service.intentTriggering(query, undefined);
+		expect(intents.map((i) => i.intent?.name)).toEqual(["a"]);
+	});
+
+	it("drops unknown intent names and keeps the rest", async () => {
+		const { service } = setup(routed("a", "없는이름"), "multi");
+		const { intents } = await service.intentTriggering(query, undefined);
+		expect(intents.map((i) => i.intent?.name)).toEqual(["a"]);
+		expect(warn).toHaveBeenCalledTimes(1);
+	});
+
+	it("dedupes a repeated intent", async () => {
+		const { service } = setup(routed("a", "a"), "multi");
+		const { intents } = await service.intentTriggering(query, undefined);
+		expect(intents).toHaveLength(1);
+	});
+
+	it("no match → one entry without intent carrying the top-level actionPlan", async () => {
+		const { service } = setup('{"intents":[],"actionPlan":"P"}', "multi");
+		const { intents } = await service.intentTriggering(query, undefined);
+		expect(intents).toEqual([{ subquery: query, actionPlan: "P" }]);
+	});
+
+	it("invalid JSON → no-intent fallback and a warning", async () => {
+		const { service } = setup("```json{", "multi");
+		const { intents } = await service.intentTriggering(query, undefined);
+		expect(intents).toEqual([{ subquery: query }]);
+		expect(warn).toHaveBeenCalled();
+	});
+
+	it("passes responseSchema named intent_routing to the model", async () => {
+		const { service, fetch } = setup(routed("a"), "multi");
+		await service.intentTriggering(query, undefined);
+		const options = (fetch.mock.calls[0] as unknown[])[1] as {
+			responseSchema?: { name: string };
+		};
+		expect(options.responseSchema?.name).toBe("intent_routing");
+	});
+
+	it("transcript excludes thinking labels and uses metadata.query", async () => {
+		const msg = (
+			id: string,
+			role: MessageRole,
+			text: string,
+			timestamp: number,
+			metadata?: Record<string, unknown>,
+		): MessageObject => ({
+			messageId: id,
+			role,
+			timestamp,
+			content: { type: "text", parts: [text] },
+			metadata,
+		});
+		const thread: ThreadObject = {
+			type: ThreadType.CHAT,
+			userId: "u",
+			threadId: "t",
+			title: "t",
+			messages: [
+				msg("1", MessageRole.USER, "표시용 질문", 1, { query: "실제 질의" }),
+				msg("2", MessageRole.MODEL, "생각 라벨", 2, { isThinking: true }),
+				msg("3", MessageRole.MODEL, "이전 답변", 3),
+			],
+		};
+		const { service, generateMessages } = setup(routed("a"), "multi");
+		await service.intentTriggering(query, thread);
+		const input = (generateMessages.mock.calls[0] as unknown[])[0] as {
+			query: string;
+			history?: unknown;
+		};
+		expect(input.query).toContain("실제 질의");
+		expect(input.query).toContain("이전 답변");
+		expect(input.query).not.toContain("생각 라벨");
+		expect(input.query).not.toContain("표시용 질문");
+		expect(input.history).toBeUndefined();
+	});
+
+	it("result has no needsAggregation key", async () => {
+		const { service } = setup(routed("a"), "multi");
+		const result = await service.intentTriggering(query, undefined);
+		expect("needsAggregation" in result).toBe(false);
+	});
+});

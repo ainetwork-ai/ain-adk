@@ -6,6 +6,8 @@ export type ModelFetchOptions = {
 	reasoning?: "none" | "minimal" | "low" | "medium" | "high";
 	verbosity?: "low" | "medium" | "high";
 	toolChoice?: "auto" | "required";
+	/** Structured output request; providers that ignore it rely on the prompt. */
+	responseSchema?: { name: string; schema: Record<string, unknown> };
 };
 
 /**

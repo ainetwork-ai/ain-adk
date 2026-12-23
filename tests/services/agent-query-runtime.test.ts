@@ -47,7 +47,7 @@ describe("AINAgent embedded query runtime", () => {
     return { events, thread: threads.get(userId + "|" + threadId)! };
   }
   it("uses ADK fallback and memory without opening a listener or looking up business data", async () => {
-    fetch.mockResolvedValueOnce({ content: '{"intentName":null}' });
+    fetch.mockResolvedValueOnce({ content: '{"intents":[]}' });
     const { events, thread } = await query("greeting-user", "hi");
     expect(events).toContainEqual({ event: "text_chunk", data: { delta: "안녕하세요!" } });
     expect(fulfilled).not.toHaveBeenCalled();
@@ -55,7 +55,7 @@ describe("AINAgent embedded query runtime", () => {
     expect(thread.messages.map(message => message.role)).toEqual([MessageRole.USER, MessageRole.MODEL]);
   });
   it("runs a matched host executor inside the same ADK lifecycle and initializes once", async () => {
-    fetch.mockResolvedValueOnce({ content: '{"intentName":"workflow"}' });
+    fetch.mockResolvedValueOnce({ content: '{"intents":[{"intentName":"workflow","actionPlan":""}]}' });
     const { events, thread } = await query("workflow-user", "초과근무 신청해줘");
     expect(events).toContainEqual({ event: "text_chunk", data: { delta: "승인 전 미리보기" } });
     expect(fulfilled).toHaveBeenCalledTimes(1);
@@ -67,7 +67,7 @@ describe("AINAgent embedded query runtime", () => {
   it("hands the host executor the attached documents as the last thread message", async () => {
     documentMemory = { getDocument: async () => ({ documentId: "doc-1", userId: "doc-user", title: "첨부 일지", format: "MARKDOWN", content: "일지 본문", source: "MANUAL", version: 1, createdAt: "t0", updatedAt: "t1" }) };
     fulfilled.mockClear();
-    fetch.mockResolvedValueOnce({ content: '{"intentName":"workflow"}' });
+    fetch.mockResolvedValueOnce({ content: '{"intents":[{"intentName":"workflow","actionPlan":""}]}' });
     try {
       const { thread } = await query("doc-user", "초과근무 신청해줘", ["doc-1"]);
       const context = fulfilled.mock.calls[0][0];
