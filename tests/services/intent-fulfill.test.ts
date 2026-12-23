@@ -414,6 +414,60 @@ describe("IntentFulfillService.intentFulfill", () => {
 		]);
 	});
 
+	it("calls each hook only after earlier executors finished, with their results in history", async () => {
+		const log: string[] = [];
+		const histories: Record<string, unknown> = {};
+		async function* first(): AsyncGenerator<StreamEvent> {
+			yield text("첫 결과");
+			log.push("end:first");
+		}
+		const ctx = build({
+			onIntentFulfill: ({ triggeredIntent, history }) => {
+				const name = triggeredIntent.intent?.name as string;
+				log.push(`hook:${name}`);
+				histories[name] = history;
+				return name === "first" ? first() : workflowOf(text("둘째 결과"));
+			},
+		});
+		await fulfill(ctx, [
+			{ subquery: QUERY, intent: intent("first") },
+			{ subquery: QUERY, intent: intent("second") },
+		]);
+		expect(log).toEqual(["hook:first", "end:first", "hook:second"]);
+		expect(histories.first).toEqual([]);
+		expect(histories.second).toEqual([
+			{ role: MessageRole.MODEL, text: "첫 결과" },
+		]);
+	});
+
+	it("closes an executor's stream when the consumer stops mid-executor", async () => {
+		let closed = false;
+		async function* executor(): AsyncGenerator<StreamEvent> {
+			try {
+				yield DOC_EVENT;
+				yield text("never read");
+			} finally {
+				closed = true;
+			}
+		}
+		const ctx = build({
+			onIntentFulfill: ({ triggeredIntent }) =>
+				triggeredIntent.intent?.name === "a" ? executor() : undefined,
+		});
+		for await (const event of ctx.service.intentFulfill(
+			[
+				{ subquery: QUERY, intent: intent("a") },
+				{ subquery: QUERY, intent: intent("b") },
+			],
+			ctx.thread,
+			QUERY,
+			{ priorResults: [] },
+		)) {
+			if (event.event === "document_id") break;
+		}
+		expect(closed).toBe(true);
+	});
+
 	it("saves partial text once with interrupted:true when aborted", async () => {
 		const controller = new AbortController();
 		const ctx = build({

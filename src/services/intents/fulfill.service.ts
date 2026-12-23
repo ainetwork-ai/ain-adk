@@ -28,7 +28,6 @@ import type { WorkflowExecutionService } from "../workflow-execution.service";
 
 /** Executor stream; a workflow returns false when it failed before its first event. */
 type ExecutorStream = AsyncGenerator<StreamEvent, unknown>;
-type Executor = { triggeredIntent: TriggeredIntent; stream: ExecutorStream };
 
 export class IntentFulfillService {
 	private modelModule: ModelModule;
@@ -65,9 +64,10 @@ export class IntentFulfillService {
 	 *    - no matched intent: the `onIntentFallback` stream, else a loop without intent prompts;
 	 *    - one matched intent that is an executor: its stream is the response
 	 *      (a workflow failing before its first event falls back to the loop);
-	 *    - otherwise: executors run one after another in matched order, their
-	 *      text becomes `turn.priorResults`, their other events pass through;
-	 *      then one loop over the prompt intents.
+	 *    - otherwise: executors run one after another in matched order (each
+	 *      created right before it runs, so a hook's `history` holds the earlier
+	 *      results), their text becomes `turn.priorResults`, their other events
+	 *      pass through; then one loop over the prompt intents.
 	 * 3. Saves the streamed text as one MODEL message (PII-masked in MASK mode).
 	 *    A run that was aborted, threw, or was closed by the consumer saves its
 	 *    partial text (if any) with `metadata.interrupted: true`; errors rethrow.
@@ -196,17 +196,9 @@ export class IntentFulfillService {
 			return;
 		}
 
-		const executors = matched.map((triggeredIntent) => ({
-			triggeredIntent,
-			stream: this.executorStream(triggeredIntent, thread, turn, signal),
-		}));
-		const running = executors.filter(
-			(e): e is Executor => e.stream !== undefined,
-		);
-
-		if (matched.length === 1 && running.length === 1) {
-			const completed = yield* running[0].stream;
-			if (completed !== false) return;
+		if (matched.length === 1) {
+			const stream = this.executorStream(matched[0], thread, turn, signal);
+			if (stream && (yield* stream) !== false) return;
 			yield* this.toolLoop(
 				query,
 				thread,
@@ -217,17 +209,18 @@ export class IntentFulfillService {
 			return;
 		}
 
-		// One after another: two executors may call the same A2A agent on this thread.
-		const fellBack = new Set<TriggeredIntent>();
-		for (const { triggeredIntent, stream } of running) {
-			const { text, completed } = yield* this.withheldText(stream);
-			if (!completed) fellBack.add(triggeredIntent);
+		// One after another: two executors may call the same A2A agent on this
+		// thread. Each hook is called right before its executor runs, so its
+		// `history` holds the earlier executors' results.
+		const promptIntents: Intent[] = [];
+		for (const triggeredIntent of matched) {
+			const stream = this.executorStream(triggeredIntent, thread, turn, signal);
+			const { text, completed } = stream
+				? yield* this.withheldText(stream)
+				: { text: "", completed: false }; // not an executor: a prompt intent
+			if (!completed) promptIntents.push(triggeredIntent.intent as Intent);
 			else if (text) turn.priorResults.push(text);
 		}
-
-		const promptIntents = executors
-			.filter((e) => !e.stream || fellBack.has(e.triggeredIntent))
-			.map((e) => e.triggeredIntent.intent as Intent);
 		yield* this.toolLoop(query, thread, turn, promptIntents, signal);
 	}
 
@@ -240,17 +233,21 @@ export class IntentFulfillService {
 		stream: ExecutorStream,
 	): AsyncGenerator<StreamEvent, { text: string; completed: boolean }> {
 		let text = "";
-		let result = await stream.next();
-		while (!result.done) {
-			const event = result.value;
-			if (event.event === "text_chunk") {
-				text += event.data.delta ?? "";
-			} else {
-				yield event;
+		try {
+			let result = await stream.next();
+			while (!result.done) {
+				const event = result.value;
+				if (event.event === "text_chunk") {
+					text += event.data.delta ?? "";
+				} else {
+					yield event;
+				}
+				result = await stream.next();
 			}
-			result = await stream.next();
+			return { text, completed: result.value !== false };
+		} finally {
+			await stream.return?.(undefined);
 		}
-		return { text, completed: result.value !== false };
 	}
 
 	/**
