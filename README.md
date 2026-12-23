@@ -90,18 +90,19 @@ for await (const event of agent.query(
 ```
 
 `query()` initializes the agent once and uses the same intent triggering,
-fulfillment, aggregation, and memory services as `/query/stream`. The host is
+fulfillment, and memory services as `/query/stream`. The host is
 responsible for authenticating the principal and authorizing the thread before
 calling this API. `onIntentFulfill` optionally binds matched intents to a host's
 controlled execution stream; returning `undefined` preserves built-in
 fulfillment. `onIntentFallback` continues to handle unmatched queries. These
 hooks do not replace the ADK query or memory lifecycle.
 
-The library supports flexible intent triggering modes:
+A router picks the set of relevant intents and one tool loop fulfills them all:
 
-- **Multi-Intent Mode (Default)**: Decomposes complex queries into multiple subqueries and maps each to an intent
-- **Single-Intent Mode**: Identifies a single intent without query decomposition (set `DISABLE_MULTI_INTENTS=true`)
-- **Intelligent Aggregation**: LLM-based aggregation determines if multiple intent responses need unification
+- **Multi-Intent Mode (Default)**: all relevant intents are kept and handled together
+- **Single-Intent Mode**: at most one intent (`DISABLE_MULTI_INTENTS=true|1` or `intentMode: "single"`)
+- **One tool loop**: tool calls of a model turn run concurrently; A2A agents are asked with a model-written request; no separate aggregation step
+- **Cancellation**: pass an `AbortSignal` to `agent.query(..., signal)`; interrupted answers with text are saved with `metadata.interrupted: true`
 - **Streaming Support**: Real-time response streaming with `thinking_process` events for progress visibility
 
 ### Workflow System
@@ -209,6 +210,19 @@ pnpm clean          # Remove build artifacts
 # Release
 pnpm release        # release-it
 ```
+
+## Migrating to 0.9.0
+
+The query pipeline was restructured. Breaking changes:
+
+- `BaseModel.generateMessages({ query, thread, systemPrompt })` now takes `history` instead of `thread`. `history` is the projected model context (`ContextMessage[]` = `{ role, text }`, from `toModelHistory(thread, turn?)`). Code in `onIntentFulfill` / `onIntentFallback` hooks that called `generateMessages({ query, thread })` must pass the `history` from the hook context instead.
+- `IntentTriggerResult.needsAggregation` is removed; the result is `{ intents }`.
+- `FulfillmentResult` is removed.
+- `IAgentMemory.getAggregatePrompt` is removed (there is no aggregation step).
+- `A2AModule.getMessagePayload` takes the connector name as a required third parameter.
+- Hooks receive `history` in their context. In multi mode, earlier executor results are available only through `history`, not `thread.messages`.
+- A cancelled A2A-server task now saves its partial text with `interrupted: true`.
+- `DISABLE_MULTI_INTENTS` / `intentMode` still exist; they now mean "at most one intent" versus "all relevant intents".
 
 ## Logging System
 

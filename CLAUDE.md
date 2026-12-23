@@ -70,8 +70,7 @@ pnpm release      # release-it
 4. **DI Container** (`src/container/`)
    - `index.ts`: Main Container class with convenience methods
    - `services.ts`: ServiceContainer for service singletons
-     - ThreadService, IntentTriggerService, IntentFulfillService, AggregateService
-     - SingleIntentTriggerService, MultiIntentTriggerService
+     - ThreadService, IntentTriggerService, IntentFulfillService, ToolCallingService
      - QueryService, A2AService
    - `controllers.ts`: ControllerContainer for controller singletons
      - QueryController, IntentController
@@ -81,11 +80,9 @@ pnpm release      # release-it
    - `query.service.ts`: Query processing with intent detection and fulfillment
    - `thread.service.ts`: Thread management operations
    - `a2a.service.ts`: A2A protocol operations
-   - `intents/trigger.service.ts`: Intent triggering router (single/multi mode)
-   - `intents/single-trigger.service.ts`: Single intent triggering without query decomposition
-   - `intents/multi-trigger.service.ts`: Multi-intent triggering with query decomposition
-   - `intents/fulfill.service.ts`: Intent fulfillment with tool execution
-   - `intents/aggregate.service.ts`: Intelligent response aggregation for multi-intent results
+   - `intents/trigger.service.ts`: Intent router: picks the set of relevant intents (structured output; malformed output falls back to no intent)
+   - `intents/fulfill.service.ts`: Fulfills the matched intents with one tool loop (executor intents run first)
+   - `tool-calling.service.ts`: The tool loop (concurrent tool calls, A2A call limits, final no-tools answer after the iteration cap)
 
 6. **Controller Layer** (`src/controllers/`)
    - `query.controller.ts`: Query endpoint handlers (both streaming and non-streaming)
@@ -103,7 +100,7 @@ pnpm release      # release-it
 
 8. **Type System** (`src/types/`)
    - `agent.ts`: Agent manifest and configuration types
-   - `memory.ts`: Thread, Intent, Workflow, and message types (includes FulfillmentResult)
+   - `memory.ts`: Thread, Intent, Workflow, and message types 
    - `stream.ts`: Streaming event and chunk types
    - `tool.ts`: Tool interfaces and response types
    - `auth.ts`: Authentication scheme interfaces
@@ -170,24 +167,14 @@ The project uses environment variables for configuration. Key variables include:
 
 ### Intent System Architecture
 
-The library supports two intent triggering modes:
+A router picks the set of relevant intents and one tool loop handles them all. There is no subquery decomposition and no aggregation step.
 
-1. **Multi-Intent Mode (Default)**
-   - Decomposes queries into multiple subqueries
-   - Maps each subquery to an intent
-   - Collects all intent responses
-   - Uses `AggregateService` to determine if responses need unification
-   - LLM-based aggregation creates a cohesive final response if needed
-   - Services: `MultiIntentTriggerService`, `AggregateService`
-
-2. **Single-Intent Mode** (`DISABLE_MULTI_INTENTS=true`)
-   - No query decomposition
-   - Identifies single most relevant intent
-   - Streams response directly without aggregation
-   - Simplified prompts for faster processing
-   - Service: `SingleIntentTriggerService`
-
-The `IntentTriggerService` acts as a router, delegating to the appropriate service based on the environment variable.
+- `IntentTriggerService` asks the model (structured output) which intents are relevant and returns `{ intents }`. Malformed output falls back to no intent with a warning.
+- Mode: `DISABLE_MULTI_INTENTS=true|1` or `intentMode: "single"` keeps at most one intent; the default (`"multi"`) keeps all relevant intents.
+- `IntentFulfillService` runs ONE tool loop for all matched prompt intents. "Executor" intents (a stream from `onIntentFulfill`, or a mapped workflow) are either the response (exactly one matched intent) or run first, one after another, with their text fed to the loop as prior results.
+- `ToolCallingService.run`: tool calls of one model turn run concurrently (A2A calls to the same agent are queued); A2A tools take a model-written `request` argument; the same agent can be asked up to `MAX_A2A_CALLS_PER_AGENT` (3) times and an identical repeated request is rejected; after `MAX_TOOL_ITERATIONS` (15) one final no-tools model call produces the answer.
+- `toModelHistory(thread, turn?)` (`src/utils/model-context.ts`) is the only projection from a stored thread to model context (`{ role, text }`); thinking messages are excluded and turn-scoped context (attached documents, prior executor results) never touches `thread.messages`.
+- Cancellation: `handleQuery(..., isA2A?, signal?)` / `AINAgent.query(..., signal?)`; interrupted answers with text are saved with `metadata.interrupted: true`.
 
 ### Workflow System
 

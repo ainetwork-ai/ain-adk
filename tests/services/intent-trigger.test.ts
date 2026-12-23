@@ -160,9 +160,9 @@ describe("IntentTriggerService", () => {
 		expect(input.history).toBeUndefined();
 	});
 
-	it("result has no needsAggregation key", async () => {
+	it("result carries only the intent set", async () => {
 		const { service } = setup(routed("a"), "multi");
 		const result = await service.intentTriggering(query, undefined);
-		expect("needsAggregation" in result).toBe(false);
+		expect(Object.keys(result)).toEqual(["intents"]);
 	});
 });
