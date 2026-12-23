@@ -17,10 +17,8 @@ function isMultiIntentDisabled(): boolean {
 	return value === "true" || value === "1";
 }
 
-type RoutingOutput = {
-	intents?: Array<{ intentName?: string; actionPlan?: string }>;
-	actionPlan?: string;
-};
+const asString = (value: unknown): string | undefined =>
+	typeof value === "string" ? value : undefined;
 
 /**
  * Routes a user question to the registered intents with one structured-output
@@ -99,7 +97,7 @@ Based on the above conversation history, analyze the last user question and iden
 			return fallback;
 		}
 
-		let parsed: RoutingOutput;
+		let parsed: { intents?: unknown; actionPlan?: unknown };
 		try {
 			parsed = JSON.parse(response.content);
 		} catch (error: unknown) {
@@ -109,9 +107,22 @@ Based on the above conversation history, analyze the last user question and iden
 			});
 			return fallback;
 		}
+		if (
+			!parsed ||
+			typeof parsed !== "object" ||
+			!Array.isArray(parsed.intents)
+		) {
+			loggers.intent.warn("Intent routing output has the wrong shape", {
+				content: response.content,
+			});
+			return fallback;
+		}
 
 		const triggered: TriggeredIntent[] = [];
-		for (const { intentName, actionPlan } of parsed.intents ?? []) {
+		for (const item of parsed.intents) {
+			if (!item || typeof item !== "object") continue;
+			const intentName = asString(item.intentName);
+			const actionPlan = asString(item.actionPlan);
 			if (!intentName) continue;
 			const intent = await intentMemory.getIntentByName(intentName);
 			if (!intent) {
@@ -125,7 +136,9 @@ Based on the above conversation history, analyze the last user question and iden
 		}
 
 		if (triggered.length === 0) {
-			return { intents: [{ subquery: query, actionPlan: parsed.actionPlan }] };
+			return {
+				intents: [{ subquery: query, actionPlan: asString(parsed.actionPlan) }],
+			};
 		}
 		loggers.intent.info("Intent triggering result", {
 			intentCount: triggered.length,

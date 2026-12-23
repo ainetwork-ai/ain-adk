@@ -90,6 +90,29 @@ describe("IntentTriggerService", () => {
 		expect(warn).toHaveBeenCalled();
 	});
 
+	it("null output → no-intent fallback and a warning", async () => {
+		const { service } = setup("null", "multi");
+		const { intents } = await service.intentTriggering(query, undefined);
+		expect(intents).toEqual([{ subquery: query }]);
+		expect(warn).toHaveBeenCalledTimes(1);
+	});
+
+	it("non-array intents → no-intent fallback and a warning", async () => {
+		const { service } = setup('{"intents":"none"}', "multi");
+		const { intents } = await service.intentTriggering(query, undefined);
+		expect(intents).toEqual([{ subquery: query }]);
+		expect(warn).toHaveBeenCalledTimes(1);
+	});
+
+	it("skips malformed items and keeps the valid ones", async () => {
+		const { service } = setup(
+			'{"intents":[null,{"intentName":"a","actionPlan":"p"}]}',
+			"multi",
+		);
+		const { intents } = await service.intentTriggering(query, undefined);
+		expect(intents.map((i) => i.intent?.name)).toEqual(["a"]);
+	});
+
 	it("passes responseSchema named intent_routing to the model", async () => {
 		const { service, fetch } = setup(routed("a"), "multi");
 		await service.intentTriggering(query, undefined);

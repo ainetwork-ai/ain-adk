@@ -39,7 +39,6 @@ function makeHarness() {
 	const intentTriggerService = {
 		intentTriggering: jest.fn(async () => ({
 			intents: [{ subquery: "재작성된 짧은 질문" }],
-			needsAggregation: false,
 		})),
 	} as unknown as IntentTriggerService;
 
@@ -49,7 +48,6 @@ function makeHarness() {
 			messagesSnapshotAtTrigger = thread.messages.length;
 			return {
 				intents: [{ subquery: "재작성된 짧은 질문" }],
-				needsAggregation: false,
 			};
 		},
 	);
@@ -216,7 +214,6 @@ describe("QueryService.handleQuery model context", () => {
 		const intentTriggerService = {
 			intentTriggering: jest.fn(async () => ({
 				intents: [{ subquery: "새 질문" }],
-				needsAggregation: false,
 			})),
 		} as unknown as IntentTriggerService;
 		const service = new QueryService(
