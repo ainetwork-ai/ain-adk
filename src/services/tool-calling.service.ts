@@ -31,6 +31,8 @@ type ToolJob = {
 	protocolArgs: Record<string, unknown>;
 	/** Text sent to an A2A agent; the user query unless the model wrote one. */
 	request: string;
+	/** Un-records a failed A2A request so the model may ask it again. */
+	release?: () => void;
 };
 
 export class ToolCallingService {
@@ -86,39 +88,47 @@ export class ToolCallingService {
 					? ("required" as const)
 					: ("auto" as const);
 			const options = { ...modelOptions, toolChoice, signal };
-			const responseStream = await modelInstance.fetchStreamWithContextMessage(
-				params.messages,
-				functions,
-				options,
-			);
-			isFirstCall = false;
-
 			const assembledToolCalls: AssembledToolCall[] = [];
 			let assistantText = "";
 
-			for await (const chunk of responseStream) {
-				const delta = chunk.delta;
-				if (delta?.tool_calls) {
-					for (const { index, id, function: func } of delta.tool_calls) {
-						assembledToolCalls[index] ??= {
-							id: "",
-							type: "function",
-							function: { name: "", arguments: "" },
-						};
+			try {
+				const responseStream =
+					await modelInstance.fetchStreamWithContextMessage(
+						params.messages,
+						functions,
+						options,
+					);
+				isFirstCall = false;
 
-						if (id) assembledToolCalls[index].id = id;
-						if (func?.name) assembledToolCalls[index].function.name = func.name;
-						if (func?.arguments) {
-							assembledToolCalls[index].function.arguments += func.arguments;
+				for await (const chunk of responseStream) {
+					const delta = chunk.delta;
+					if (delta?.tool_calls) {
+						for (const { index, id, function: func } of delta.tool_calls) {
+							assembledToolCalls[index] ??= {
+								id: "",
+								type: "function",
+								function: { name: "", arguments: "" },
+							};
+
+							if (id) assembledToolCalls[index].id = id;
+							if (func?.name)
+								assembledToolCalls[index].function.name = func.name;
+							if (func?.arguments) {
+								assembledToolCalls[index].function.arguments += func.arguments;
+							}
 						}
+					} else if (chunk.delta?.content) {
+						assistantText += chunk.delta.content;
+						yield {
+							event: "text_chunk",
+							data: { delta: chunk.delta.content },
+						};
 					}
-				} else if (chunk.delta?.content) {
-					assistantText += chunk.delta.content;
-					yield {
-						event: "text_chunk",
-						data: { delta: chunk.delta.content },
-					};
 				}
+			} catch (error) {
+				// The provider's abort error is not a failure: the caller cancelled.
+				if (signal?.aborted) return { toolCallsExecuted: executed };
+				throw error;
 			}
 
 			loggers.intentStream.debug("assembledToolCalls", {
@@ -200,7 +210,9 @@ export class ToolCallingService {
 						);
 						continue;
 					}
-					asked.add(job.request.trim());
+					const trimmed = job.request.trim();
+					asked.add(trimmed);
+					job.release = () => asked.delete(trimmed);
 					a2aLanes.set(key, [...(a2aLanes.get(key) ?? []), job]);
 				} else {
 					units.push(this.runJobs([job], results, params.thread));
@@ -237,15 +249,19 @@ export class ToolCallingService {
 		if (signal?.aborted) return { toolCallsExecuted: executed };
 
 		// One last call without tools so the user still gets an answer.
-		const finalStream = await modelInstance.fetchStreamWithContextMessage(
-			params.messages,
-			[],
-			{ ...modelOptions, toolChoice: "auto", signal },
-		);
-		for await (const chunk of finalStream) {
-			if (chunk.delta?.content) {
-				yield { event: "text_chunk", data: { delta: chunk.delta.content } };
+		try {
+			const finalStream = await modelInstance.fetchStreamWithContextMessage(
+				params.messages,
+				[],
+				{ ...modelOptions, toolChoice: "auto", signal },
+			);
+			for await (const chunk of finalStream) {
+				if (chunk.delta?.content) {
+					yield { event: "text_chunk", data: { delta: chunk.delta.content } };
+				}
 			}
+		} catch (error) {
+			if (!signal?.aborted) throw error;
 		}
 		return { toolCallsExecuted: executed };
 	}
@@ -262,6 +278,7 @@ export class ToolCallingService {
 				loggers.intent.debug("Tool Result", { toolResult: content });
 				results[job.position] = { content };
 			} catch (error) {
+				job.release?.();
 				const message = error instanceof Error ? error.message : String(error);
 				loggers.intent.error("Tool execution failed", {
 					toolName: job.toolName,
@@ -305,14 +322,18 @@ export class ToolCallingService {
 				request,
 				thread.threadId,
 			);
-			let result = await a2aStream.next();
-			while (!result.done) {
-				if (result.value.event === "thinking_process") {
-					yield result.value;
+			try {
+				let result = await a2aStream.next();
+				while (!result.done) {
+					if (result.value.event === "thinking_process") {
+						yield result.value;
+					}
+					result = await a2aStream.next();
 				}
-				result = await a2aStream.next();
+				return result.value;
+			} finally {
+				await a2aStream.return?.("");
 			}
-			return result.value;
 		}
 
 		loggers.intent.warn(`Unrecognized tool type: ${selectedTool.protocol}`);

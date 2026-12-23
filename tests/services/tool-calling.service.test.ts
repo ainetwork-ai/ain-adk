@@ -581,6 +581,79 @@ describe("ToolCallingService", () => {
 		expect(thinking[0].data.title).toContain("search");
 	});
 
+	it("ends quietly when aborted while the model stream is in flight", async () => {
+		const controller = new AbortController();
+		const rejecting: LLMStream = {
+			[Symbol.asyncIterator]() {
+				return {
+					async next(): Promise<IteratorResult<StreamChunk>> {
+						controller.abort();
+						throw new DOMException("This operation was aborted", "AbortError");
+					},
+				};
+			},
+		};
+		const model = makeModel([rejecting]);
+		const svc = new ToolCallingService(makeModelModule(model));
+
+		const { events, result } = await drain(
+			svc.run({
+				messages: [],
+				tools: [],
+				query: "q",
+				thread: makeThread(),
+				signal: controller.signal,
+			}),
+		);
+
+		expect(events).toEqual([]);
+		expect(result.toolCallsExecuted).toBe(0);
+	});
+
+	it("ends quietly when the model request itself rejects after abort", async () => {
+		const controller = new AbortController();
+		const model = makeModel([]);
+		(model.fetchStreamWithContextMessage as jest.Mock).mockImplementation(
+			async () => {
+				controller.abort();
+				throw new DOMException("This operation was aborted", "AbortError");
+			},
+		);
+		const svc = new ToolCallingService(makeModelModule(model));
+
+		await expect(
+			drain(
+				svc.run({
+					messages: [],
+					tools: [],
+					query: "q",
+					thread: makeThread(),
+					signal: controller.signal,
+				}),
+			),
+		).resolves.toEqual({ events: [], result: { toolCallsExecuted: 0 } });
+	});
+
+	it("still propagates a model error when not aborted", async () => {
+		const model = makeModel([]);
+		(model.fetchStreamWithContextMessage as jest.Mock).mockRejectedValue(
+			new Error("rate limited"),
+		);
+		const svc = new ToolCallingService(makeModelModule(model));
+
+		await expect(
+			drain(
+				svc.run({
+					messages: [],
+					tools: [],
+					query: "q",
+					thread: makeThread(),
+					signal: new AbortController().signal,
+				}),
+			),
+		).rejects.toThrow("rate limited");
+	});
+
 	describe("concurrent execution and A2A requests", () => {
 		const a2aCall = (index: number, id: string, name: string, request?: string) =>
 			toolCallChunk(
@@ -1037,6 +1110,95 @@ describe("ToolCallingService", () => {
 					isError: true,
 				},
 			);
+		});
+
+		it("a failed call is an error result and counts neither as asked nor toward the limit", async () => {
+			const errorSpy = jest
+				.spyOn(loggers.intent, "error")
+				.mockReturnValue(loggers.intent);
+			const model = makeModel([
+				streamOf([a2aCall(0, "id_1", "agentX", "r1")]),
+				streamOf([
+					a2aCall(0, "id_2", "agentX", "r1"),
+					a2aCall(1, "id_3", "agentX", "r2"),
+					a2aCall(2, "id_4", "agentX", "r3"),
+				]),
+				streamOf([textChunk("done")]),
+			]);
+			let calls = 0;
+			const a2a = {
+				useTool: jest.fn(async function* () {
+					calls += 1;
+					if (calls === 1) throw new Error("agent unreachable");
+					return "ok";
+				}),
+			} as unknown as A2AModule;
+			const svc = new ToolCallingService(makeModelModule(model), a2a);
+
+			await drain(
+				svc.run({
+					messages: [],
+					tools: [a2aTool("agentX")],
+					query: "q",
+					thread: makeThread(),
+				}),
+			);
+			errorSpy.mockRestore();
+
+			const requests = (a2a.useTool as jest.Mock).mock.calls.map((c) => c[1]);
+			expect(requests).toEqual(["r1", "r1", "r2", "r3"]);
+			const results = (model.appendToolResult as jest.Mock).mock.calls.map(
+				(c) => c[1],
+			);
+			expect(results[0]).toEqual({
+				toolCallId: "id_1",
+				toolName: "agentX",
+				content: 'Tool "agentX" failed: agent unreachable',
+				isError: true,
+			});
+			expect(results.slice(1).map((r) => r.content)).toEqual([
+				"ok",
+				"ok",
+				"ok",
+			]);
+		});
+
+		it("closes the A2A stream when the consumer stops mid-call", async () => {
+			let closed = false;
+			const a2a = {
+				useTool: jest.fn(async function* () {
+					try {
+						yield {
+							event: "thinking_process",
+							data: { title: "inner", description: "" },
+						};
+						yield {
+							event: "thinking_process",
+							data: { title: "never read", description: "" },
+						};
+						return "ok";
+					} finally {
+						closed = true;
+					}
+				}),
+			} as unknown as A2AModule;
+			const model = makeModel([
+				streamOf([a2aCall(0, "id_1", "agentX", "r1")]),
+			]);
+			const svc = new ToolCallingService(makeModelModule(model), a2a);
+			const gen = svc.run({
+				messages: [],
+				tools: [a2aTool("agentX")],
+				query: "q",
+				thread: makeThread(),
+			});
+			for await (const event of gen) {
+				if (event.event === "thinking_process" && event.data.title === "inner") {
+					break;
+				}
+			}
+			await flush();
+			expect(closed).toBe(true);
 		});
 	});
 });

@@ -278,14 +278,14 @@ export class A2AModule {
 		let lastError: unknown;
 		for (let attempt = 1; attempt <= A2AModule.MAX_SEND_ATTEMPTS; attempt++) {
 			let yielded = false;
+			const stream = this.sendMessageToConnector(
+				connector,
+				toolName,
+				query,
+				threadId,
+				metadata,
+			);
 			try {
-				const stream = this.sendMessageToConnector(
-					connector,
-					toolName,
-					query,
-					threadId,
-					metadata,
-				);
 				let step = await stream.next();
 				while (!step.done) {
 					yielded = true;
@@ -302,6 +302,8 @@ export class A2AModule {
 				);
 				this.a2aTasks.delete(this.taskKey(connector.name, threadId));
 				if (yielded) throw error;
+			} finally {
+				await stream.return?.("");
 			}
 		}
 		throw lastError;
@@ -357,18 +359,9 @@ export class A2AModule {
 			return toolResult;
 		}
 
-		try {
-			return yield* this.sendWithRetry(
-				connector,
-				tool.toolName,
-				query,
-				threadId,
-			);
-		} catch (error) {
-			// Interactive tool-calling path: surface the failure to the model
-			// as tool output (with the actual cause) instead of throwing, so
-			// the LLM can react to it mid-conversation.
-			return `[Bot Called A2A Tool ${tool.toolName}]\n${describeA2AError(error).message}`;
-		}
+		// Throws once the retry is exhausted, so the tool loop can tell a
+		// failure from an answer: it reports the error to the model as an
+		// error result and lets the model ask again.
+		return yield* this.sendWithRetry(connector, tool.toolName, query, threadId);
 	}
 }

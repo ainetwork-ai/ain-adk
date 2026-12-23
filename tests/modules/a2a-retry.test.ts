@@ -57,6 +57,13 @@ const buildModule = () => {
 	return module;
 };
 
+const analysisTool = {
+	connectorName: "analysis-agent",
+	toolName: "analysis-agent",
+	protocol: CONNECTOR_PROTOCOL_TYPE.A2A,
+	description: "",
+} as ConnectorTool;
+
 describe("A2AModule retry behaviour", () => {
 	let errorSpy: jest.SpyInstance;
 
@@ -174,27 +181,42 @@ describe("A2AModule retry behaviour", () => {
 		);
 	});
 
-	it("useTool retries but returns a marked error string with the real message", async () => {
+	it("useTool retries, then throws the real error so the tool loop can mark it", async () => {
 		const module = buildModule();
-		const tool: ConnectorTool = {
-			connectorName: "analysis-agent",
-			toolName: "analysis-agent",
-			protocol: CONNECTOR_PROTOCOL_TYPE.A2A,
-			description: "",
-			// biome-ignore lint/suspicious/noExplicitAny: minimal tool stub
-		} as any;
 		const sendSpy = jest
 			// biome-ignore lint/suspicious/noExplicitAny: private method
 			.spyOn(module as any, "sendMessageToConnector")
 			.mockImplementation(failingBeforeYield);
 
-		const { result } = await drain(
-			module.useTool(tool, "analyze", THREAD_ID),
+		await expect(
+			drain(module.useTool(analysisTool, "analyze", THREAD_ID)),
+		).rejects.toThrow("boom: stream idle timeout");
+		expect(sendSpy).toHaveBeenCalledTimes(2);
+	});
+
+	it("useTool closes the agent's stream when the consumer stops", async () => {
+		const module = buildModule();
+		let closed = false;
+		// biome-ignore lint/suspicious/noExplicitAny: private method
+		jest.spyOn(module as any, "sendMessageToConnector").mockImplementation(
+			async function* () {
+				try {
+					yield thinkingEvent;
+					yield thinkingEvent;
+					return "never";
+				} finally {
+					closed = true;
+				}
+			},
 		);
 
-		expect(sendSpy).toHaveBeenCalledTimes(2);
-		expect(result).toContain("[Bot Called A2A Tool analysis-agent]");
-		expect(result).toContain("boom: stream idle timeout");
-		expect(result).not.toContain("{}");
+		for await (const _event of module.useTool(
+			analysisTool,
+			"analyze",
+			THREAD_ID,
+		)) {
+			break;
+		}
+		expect(closed).toBe(true);
 	});
 });
