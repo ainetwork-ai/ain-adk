@@ -13,7 +13,7 @@ A TypeScript library for building AI agents with multi-protocol support includin
 - **Modular Architecture**: Flexible module system for models, memory, MCP, and A2A
 - **Multiple AI Models**: Support for OpenAI and Gemini with easy extensibility
 - **Thread Management**: Built-in memory module for conversation history
-- **Intent System**: Single/multi-intent triggering with intelligent response aggregation
+- **Intent System**: Intent routing (one intent or all relevant intents) fulfilled by a single tool loop
 - **Workflow Management**: Built-in workflow storage and execution with display query support
 - **Document System**: First-class, mutable documents with slot-filling, faceted labels, and AI-generated advice
 - **Dual Build System**: Supports both ESM and CJS formats for maximum compatibility
@@ -176,7 +176,7 @@ Benefits:
 
 - **Unified Tool Interface**: Protocol-agnostic `ConnectorTool` and `IAgentConnector` interfaces
 - **Streaming Support**: Dual implementation for streaming and non-streaming queries
-- **Intent System**: Single/multi-intent triggering with intelligent response aggregation
+- **Intent System**: Intent routing (one intent or all relevant intents) fulfilled by a single tool loop
 - **Workflow Management**: Built-in workflow storage and execution with display query support
 - **Document System**: Mutable documents with on-demand slot-filling, faceted labels, and cached AI advice
 - **Service Layer**: Clean separation with controllers and services
