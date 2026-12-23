@@ -155,7 +155,7 @@ describe("A2AModule retry behaviour", () => {
 	it("drops the stale A2A task mapping before retrying", async () => {
 		const module = buildModule();
 		// biome-ignore lint/suspicious/noExplicitAny: private state
-		(module as any).a2aTasks.set(THREAD_ID, "broken-task");
+		(module as any).a2aTasks.set(`analysis-agent|${THREAD_ID}`, "broken-task");
 		// biome-ignore lint/suspicious/noExplicitAny: private method
 		jest.spyOn(module as any, "sendMessageToConnector")
 			.mockImplementation(failingBeforeYield);
@@ -169,7 +169,9 @@ describe("A2AModule retry behaviour", () => {
 		).catch(() => {});
 
 		// biome-ignore lint/suspicious/noExplicitAny: private state
-		expect((module as any).a2aTasks.has(THREAD_ID)).toBe(false);
+		expect((module as any).a2aTasks.has(`analysis-agent|${THREAD_ID}`)).toBe(
+			false,
+		);
 	});
 
 	it("useTool retries but returns a marked error string with the real message", async () => {

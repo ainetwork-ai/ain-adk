@@ -40,7 +40,7 @@ export class A2AModule {
 
 	/** Map of A2A server URLs to their corresponding tool instances */
 	private a2aConnectors: Map<string, A2AConnector> = new Map();
-	/** Map of session IDs to their A2A session state */
+	/** In-flight A2A task id per `${connectorName}|${threadId}` */
 	private a2aTasks: Map<string, string> = new Map();
 	private agentId: string = randomUUID(); /* FIXME */
 
@@ -68,6 +68,10 @@ export class A2AModule {
 
 	public hasConnector(connectorName: string): boolean {
 		return this.a2aConnectors.has(connectorName);
+	}
+
+	private taskKey(connectorName: string, threadId: string): string {
+		return `${connectorName}|${threadId}`;
 	}
 
 	private async getOrCreateClient(connector: A2AConnector): Promise<A2AClient> {
@@ -101,7 +105,19 @@ export class A2AModule {
 					connectorName: name,
 					protocol: CONNECTOR_PROTOCOL_TYPE.A2A,
 					description: card.description,
-					inputSchema: withAdkThinkingArg(undefined, prompt),
+					inputSchema: withAdkThinkingArg(
+						{
+							type: "object",
+							properties: {
+								request: {
+									type: "string",
+									description: "하위 에이전트에게 보낼 완결된 요청문",
+								},
+							},
+							required: ["request"],
+						},
+						prompt,
+					),
 				};
 
 				tools.push(tool);
@@ -120,11 +136,13 @@ export class A2AModule {
 	 *
 	 * @param query - The message content to send
 	 * @param threadId - The session identifier
+	 * @param connectorName - The receiving connector; task ids are tracked per connector
 	 * @returns Formatted Message object for A2A protocol
 	 */
 	public getMessagePayload(
 		query: string,
 		threadId: string,
+		connectorName: string,
 		metadata?: Record<string, unknown>,
 	): Message {
 		const messagePayload: Message = {
@@ -145,8 +163,9 @@ export class A2AModule {
 			contextId: threadId,
 		};
 
-		if (this.a2aTasks.has(threadId)) {
-			messagePayload.taskId = this.a2aTasks.get(threadId);
+		const taskId = this.a2aTasks.get(this.taskKey(connectorName, threadId));
+		if (taskId) {
+			messagePayload.taskId = taskId;
 		}
 
 		return messagePayload;
@@ -160,7 +179,13 @@ export class A2AModule {
 		metadata?: Record<string, unknown>,
 	): AsyncGenerator<StreamEvent, string, unknown> {
 		const finalText: string[] = [];
-		const messagePayload = this.getMessagePayload(query, threadId, metadata);
+		const key = this.taskKey(connector.name, threadId);
+		const messagePayload = this.getMessagePayload(
+			query,
+			threadId,
+			connector.name,
+			metadata,
+		);
 		const params: MessageSendParams = {
 			message: messagePayload,
 		};
@@ -171,7 +196,7 @@ export class A2AModule {
 			if (event.kind === "status-update") {
 				const typedEvent = event as TaskStatusUpdateEvent;
 				if (typedEvent.final && typedEvent.status.state !== "input-required") {
-					this.a2aTasks.delete(threadId);
+					this.a2aTasks.delete(key);
 				}
 
 				if (typedEvent.status.state === "working") {
@@ -214,14 +239,13 @@ export class A2AModule {
 				}
 			} else if (event.kind === "message") {
 				const msg = event as Message;
-				const taskId = this.a2aTasks.get(threadId);
-				if (msg.taskId && msg.taskId !== taskId) {
-					this.a2aTasks.set(threadId, msg.taskId);
+				if (msg.taskId && msg.taskId !== this.a2aTasks.get(key)) {
+					this.a2aTasks.set(key, msg.taskId);
 				}
 			} else if (event.kind === "task") {
 				const task = event as Task;
-				if (task.id !== this.a2aTasks.get(threadId)) {
-					this.a2aTasks.set(threadId, task.id);
+				if (task.id !== this.a2aTasks.get(key)) {
+					this.a2aTasks.set(key, task.id);
 				}
 			} else {
 				loggers.a2a.warn("Received unknown event structure from stream:", {
@@ -276,7 +300,7 @@ export class A2AModule {
 					`Error communicating with agent (attempt ${attempt}/${A2AModule.MAX_SEND_ATTEMPTS}):`,
 					{ toolName, threadId, error: message, stack },
 				);
-				this.a2aTasks.delete(threadId);
+				this.a2aTasks.delete(this.taskKey(connector.name, threadId));
 				if (yielded) throw error;
 			}
 		}

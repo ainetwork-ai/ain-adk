@@ -274,4 +274,114 @@ describe("IntentFulfillService.intentFulfill", () => {
 			{ role: MessageRole.MODEL, text: "루프 응답" },
 		]);
 	});
+
+	it("runs the loop with the original query even when subqueries differ", async () => {
+		const ctx = build();
+		await fulfill(ctx, [
+			{ subquery: "매출만", intent: intent("sales") },
+			{ subquery: "리뷰만", intent: intent("reviews") },
+		]);
+		expect(ctx.runs[0].messages[0].query).toBe(QUERY);
+	});
+
+	it("two executors, no prompt intent → one loop without intent section and two prior results", async () => {
+		const ctx = build({
+			onIntentFulfill: ({ triggeredIntent }) =>
+				workflowOf(text(`결과-${triggeredIntent.intent?.name}`)),
+		});
+		await fulfill(ctx, [
+			{ subquery: QUERY, intent: intent("a") },
+			{ subquery: QUERY, intent: intent("b") },
+		]);
+		expect(ctx.runs).toHaveLength(1);
+		const { history, systemPrompt } = ctx.runs[0].messages[0];
+		expect(systemPrompt).not.toContain("<intent");
+		expect(history).toEqual([
+			{ role: MessageRole.MODEL, text: "결과-a" },
+			{ role: MessageRole.MODEL, text: "결과-b" },
+		]);
+	});
+
+	it("an executor with no text adds no prior result", async () => {
+		const ctx = build({
+			onIntentFulfill: ({ triggeredIntent }) =>
+				triggeredIntent.intent?.name === "doc" ? workflowOf(DOC_EVENT) : undefined,
+		});
+		const events = await fulfill(ctx, [
+			{ subquery: QUERY, intent: intent("doc") },
+			{ subquery: QUERY, intent: intent("sales") },
+		]);
+		expect(events).toContainEqual(DOC_EVENT);
+		expect(ctx.runs[0].messages[0].history).toEqual([]);
+	});
+
+	it("an executor failing after it streamed rethrows, keeping the other executor's events", async () => {
+		const OTHER_EVENT: StreamEvent = {
+			event: "document_id",
+			data: { documentId: "doc-2", slotId: "slot-2" },
+		};
+		async function* failingAfterYield(): AsyncGenerator<StreamEvent> {
+			yield DOC_EVENT;
+			throw new Error("mid-stream failure");
+		}
+		const ctx = build({
+			onIntentFulfill: ({ triggeredIntent }) =>
+				triggeredIntent.intent?.name === "bad"
+					? failingAfterYield()
+					: workflowOf(OTHER_EVENT, text("좋은 결과")),
+		});
+		const events: StreamEvent[] = [];
+		await expect(
+			(async () => {
+				for await (const event of ctx.service.intentFulfill(
+					[
+						{ subquery: QUERY, intent: intent("bad") },
+						{ subquery: QUERY, intent: intent("good") },
+					],
+					ctx.thread,
+					QUERY,
+					{ priorResults: [] },
+				)) {
+					events.push(event);
+				}
+			})(),
+		).rejects.toThrow("mid-stream failure");
+		expect(events).toContainEqual(DOC_EVENT);
+		expect(events).toContainEqual(OTHER_EVENT);
+		expect(ctx.runs).toHaveLength(0);
+	});
+
+	it("executor events are emitted as they arrive, before slower executors finish", async () => {
+		let release!: () => void;
+		const gate = new Promise<void>((r) => {
+			release = r;
+		});
+		async function* slow(): AsyncGenerator<StreamEvent> {
+			await gate;
+			yield text("느린 결과");
+		}
+		const ctx = build({
+			onIntentFulfill: ({ triggeredIntent }) =>
+				triggeredIntent.intent?.name === "slow" ? slow() : workflowOf(DOC_EVENT),
+		});
+		const events: StreamEvent[] = [];
+		const done = (async () => {
+			for await (const event of ctx.service.intentFulfill(
+				[
+					{ subquery: QUERY, intent: intent("slow") },
+					{ subquery: QUERY, intent: intent("fast") },
+				],
+				ctx.thread,
+				QUERY,
+				{ priorResults: [] },
+			)) {
+				events.push(event);
+			}
+		})();
+		await new Promise((r) => setImmediate(r));
+		expect(events).toContainEqual(DOC_EVENT);
+		release();
+		await done;
+		expect(ctx.runs).toHaveLength(1);
+	});
 });

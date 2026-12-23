@@ -14,6 +14,7 @@ import {
 import type { TurnContext } from "@/types/model-context";
 import type { StreamEvent } from "@/types/stream";
 import { loggers } from "@/utils/logger";
+import { mergeGenerators } from "@/utils/merge-streams";
 import { toModelHistory } from "@/utils/model-context";
 import {
 	appendTextMessageToThread,
@@ -185,15 +186,12 @@ export class IntentFulfillService {
 		}
 
 		const fellBack = new Set<TriggeredIntent>();
-		if (running.length > 0) {
-			for (const outcome of await this.runExecutors(running)) {
-				if (!outcome.completed) {
-					fellBack.add(outcome.triggeredIntent);
-					continue;
-				}
-				turn.priorResults.push(outcome.text);
-				yield* outcome.events;
-			}
+		const outcomes = yield* mergeGenerators(
+			running.map(({ stream }) => this.withheldText(stream)),
+		);
+		for (const [i, { text, completed }] of outcomes.entries()) {
+			if (!completed) fellBack.add(running[i].triggeredIntent);
+			else if (text) turn.priorResults.push(text);
 		}
 
 		const promptIntents = executors
@@ -203,34 +201,25 @@ export class IntentFulfillService {
 	}
 
 	/**
-	 * Runs executors together and buffers each one's events until all finish.
-	 * Text is concatenated per executor; other events are kept in order.
-	 * `completed: false` marks a workflow that failed before its first event.
+	 * Passes an executor's non-text events through and withholds its text,
+	 * returned at the end. `completed: false` marks a workflow that failed
+	 * before its first event.
 	 */
-	// ponytail: buffers until every executor finishes; swap for a streaming merge so events flow as they arrive.
-	private async runExecutors(running: Executor[]) {
-		return Promise.all(
-			running.map(async ({ triggeredIntent, stream }) => {
-				const events: StreamEvent[] = [];
-				let text = "";
-				let result = await stream.next();
-				while (!result.done) {
-					const event = result.value;
-					if (event.event === "text_chunk") {
-						text += event.data.delta ?? "";
-					} else {
-						events.push(event);
-					}
-					result = await stream.next();
-				}
-				return {
-					triggeredIntent,
-					events,
-					text,
-					completed: result.value !== false,
-				};
-			}),
-		);
+	private async *withheldText(
+		stream: ExecutorStream,
+	): AsyncGenerator<StreamEvent, { text: string; completed: boolean }> {
+		let text = "";
+		let result = await stream.next();
+		while (!result.done) {
+			const event = result.value;
+			if (event.event === "text_chunk") {
+				text += event.data.delta ?? "";
+			} else {
+				yield event;
+			}
+			result = await stream.next();
+		}
+		return { text, completed: result.value !== false };
 	}
 
 	/**

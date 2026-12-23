@@ -1,7 +1,8 @@
 import { setManifest } from "@/config/manifest";
-import type { MCPModule, ModelModule } from "@/modules";
+import type { A2AModule, MCPModule, ModelModule } from "@/modules";
 import type { BaseModel } from "@/modules/models/base.model";
 import {
+	MAX_A2A_CALLS_PER_AGENT,
 	MAX_TOOL_ITERATIONS,
 	ToolCallingService,
 } from "@/services/tool-calling.service";
@@ -105,6 +106,42 @@ function mcpTool(name: string): ConnectorTool {
 		description: name,
 		inputSchema: { type: "object" },
 	};
+}
+
+function a2aTool(name: string): ConnectorTool {
+	return {
+		toolName: name,
+		connectorName: `${name}-connector`,
+		protocol: CONNECTOR_PROTOCOL_TYPE.A2A,
+		description: name,
+		inputSchema: { type: "object" },
+	};
+}
+
+function deferred<T = void>() {
+	let resolve!: (value: T) => void;
+	const promise = new Promise<T>((r) => {
+		resolve = r;
+	});
+	return { promise, resolve };
+}
+
+const flush = () => new Promise((r) => setImmediate(r));
+
+/** A2A fake whose calls each wait on a gate the test opens by hand. */
+function gatedA2A() {
+	const started: string[] = [];
+	const gates: Array<ReturnType<typeof deferred>> = [];
+	const a2a = {
+		useTool: jest.fn(async function* (_tool: ConnectorTool, request: string) {
+			started.push(request);
+			const gate = deferred();
+			gates.push(gate);
+			await gate.promise;
+			return `answer:${request}`;
+		}),
+	} as unknown as A2AModule;
+	return { a2a, started, gates };
 }
 
 async function drain<TYield, TReturn>(
@@ -425,5 +462,376 @@ describe("ToolCallingService", () => {
 		);
 		expect(thinking).toHaveLength(1);
 		expect(thinking[0].data.title).toContain("search");
+	});
+
+	describe("concurrent execution and A2A requests", () => {
+		const a2aCall = (index: number, id: string, name: string, request?: string) =>
+			toolCallChunk(
+				index,
+				id,
+				name,
+				JSON.stringify(request === undefined ? {} : { request }),
+			);
+
+		it("runs MCP calls of one turn concurrently", async () => {
+			const model = makeModel([
+				streamOf([
+					toolCallChunk(0, "id_a", "a", "{}"),
+					toolCallChunk(1, "id_b", "b", "{}"),
+				]),
+				streamOf([textChunk("done")]),
+			]);
+			const log: string[] = [];
+			const gates = { a: deferred<string>(), b: deferred<string>() };
+			const mcp = {
+				useTool: jest.fn(async (tool: ConnectorTool) => {
+					const name = tool.toolName as "a" | "b";
+					log.push(`start:${name}`);
+					const result = await gates[name].promise;
+					log.push(`end:${name}`);
+					return result;
+				}),
+			} as unknown as MCPModule;
+			const svc = new ToolCallingService(makeModelModule(model), undefined, mcp);
+
+			const done = drain(
+				svc.run({
+					messages: [],
+					tools: [mcpTool("a"), mcpTool("b")],
+					query: "q",
+					thread: makeThread(),
+				}),
+			);
+			await flush();
+			expect(log).toEqual(["start:a", "start:b"]);
+			gates.a.resolve("ra");
+			gates.b.resolve("rb");
+			await done;
+			expect(log).toEqual(["start:a", "start:b", "end:a", "end:b"]);
+		});
+
+		it("appends tool results in call order regardless of completion order", async () => {
+			const model = makeModel([
+				streamOf([
+					toolCallChunk(0, "id_slow", "slow", "{}"),
+					toolCallChunk(1, "id_fast", "fast", "{}"),
+				]),
+				streamOf([textChunk("done")]),
+			]);
+			const completed: string[] = [];
+			const slowGate = deferred();
+			const mcp = {
+				useTool: jest.fn(async (tool: ConnectorTool) => {
+					if (tool.toolName === "slow") await slowGate.promise;
+					completed.push(tool.toolName);
+					return `result:${tool.toolName}`;
+				}),
+			} as unknown as MCPModule;
+			const svc = new ToolCallingService(makeModelModule(model), undefined, mcp);
+
+			const done = drain(
+				svc.run({
+					messages: [],
+					tools: [mcpTool("slow"), mcpTool("fast")],
+					query: "q",
+					thread: makeThread(),
+				}),
+			);
+			await flush();
+			slowGate.resolve();
+			await done;
+
+			expect(completed).toEqual(["fast", "slow"]);
+			const ids = (model.appendToolResult as jest.Mock).mock.calls.map(
+				(call) => call[1].toolCallId,
+			);
+			expect(ids).toEqual(["id_slow", "id_fast"]);
+		});
+
+		it("a throwing tool gets an error result and the others still complete", async () => {
+			const model = makeModel([
+				streamOf([
+					toolCallChunk(0, "id_ok1", "ok1", "{}"),
+					toolCallChunk(1, "id_bad", "bad", "{}"),
+					toolCallChunk(2, "id_ok2", "ok2", "{}"),
+				]),
+				streamOf([textChunk("done")]),
+			]);
+			const mcp = {
+				useTool: jest.fn(async (tool: ConnectorTool) => {
+					if (tool.toolName === "bad") throw new Error("exploded");
+					return `result:${tool.toolName}`;
+				}),
+			} as unknown as MCPModule;
+			const svc = new ToolCallingService(makeModelModule(model), undefined, mcp);
+
+			await drain(
+				svc.run({
+					messages: [],
+					tools: [mcpTool("ok1"), mcpTool("bad"), mcpTool("ok2")],
+					query: "q",
+					thread: makeThread(),
+				}),
+			);
+
+			const results = (model.appendToolResult as jest.Mock).mock.calls.map(
+				(call) => call[1],
+			);
+			expect(results).toEqual([
+				{ toolCallId: "id_ok1", toolName: "ok1", content: "result:ok1" },
+				{
+					toolCallId: "id_bad",
+					toolName: "bad",
+					content: expect.stringContaining("exploded"),
+					isError: true,
+				},
+				{ toolCallId: "id_ok2", toolName: "ok2", content: "result:ok2" },
+			]);
+		});
+
+		it("emits every tool's thinking_process before any tool output", async () => {
+			const model = makeModel([
+				streamOf([
+					a2aCall(0, "id_x", "agentX", "x?"),
+					a2aCall(1, "id_y", "agentY", "y?"),
+				]),
+				streamOf([textChunk("done")]),
+			]);
+			const a2a = {
+				useTool: jest.fn(async function* (tool: ConnectorTool) {
+					yield {
+						event: "thinking_process",
+						data: { title: `inner:${tool.toolName}`, description: "" },
+					} as StreamEvent;
+					return "ok";
+				}),
+			} as unknown as A2AModule;
+			const svc = new ToolCallingService(makeModelModule(model), a2a);
+
+			const { events } = await drain(
+				svc.run({
+					messages: [],
+					tools: [a2aTool("agentX"), a2aTool("agentY")],
+					query: "q",
+					thread: makeThread(),
+				}),
+			);
+
+			const titles = events
+				.filter(
+					(e): e is Extract<StreamEvent, { event: "thinking_process" }> =>
+						e.event === "thinking_process",
+				)
+				.map((e) => e.data.title);
+			expect(titles).toHaveLength(4);
+			expect(titles[0]).toContain("실행: agentX");
+			expect(titles[1]).toContain("실행: agentY");
+			expect(titles.slice(2).sort()).toEqual(["inner:agentX", "inner:agentY"]);
+		});
+
+		it("sends the model-written request to the A2A agent", async () => {
+			const model = makeModel([
+				streamOf([a2aCall(0, "id_x", "agentX", "3월 매출을 알려줘")]),
+				streamOf([textChunk("done")]),
+			]);
+			const { a2a, gates } = gatedA2A();
+			const svc = new ToolCallingService(makeModelModule(model), a2a);
+
+			const done = drain(
+				svc.run({
+					messages: [],
+					tools: [a2aTool("agentX")],
+					query: "user query",
+					thread: makeThread(),
+				}),
+			);
+			await flush();
+			gates[0].resolve();
+			await done;
+
+			expect((a2a.useTool as jest.Mock).mock.calls[0][1]).toBe(
+				"3월 매출을 알려줘",
+			);
+		});
+
+		it("falls back to the user query when request is empty", async () => {
+			const model = makeModel([
+				streamOf([a2aCall(0, "id_x", "agentX", "  ")]),
+				streamOf([textChunk("done")]),
+			]);
+			const { a2a, gates } = gatedA2A();
+			const svc = new ToolCallingService(makeModelModule(model), a2a);
+
+			const done = drain(
+				svc.run({
+					messages: [],
+					tools: [a2aTool("agentX")],
+					query: "user query",
+					thread: makeThread(),
+				}),
+			);
+			await flush();
+			gates[0].resolve();
+			await done;
+
+			expect((a2a.useTool as jest.Mock).mock.calls[0][1]).toBe("user query");
+		});
+
+		it("two A2A calls to different agents run concurrently", async () => {
+			const model = makeModel([
+				streamOf([
+					a2aCall(0, "id_x", "agentX", "x?"),
+					a2aCall(1, "id_y", "agentY", "y?"),
+				]),
+				streamOf([textChunk("done")]),
+			]);
+			const { a2a, started, gates } = gatedA2A();
+			const svc = new ToolCallingService(makeModelModule(model), a2a);
+
+			const done = drain(
+				svc.run({
+					messages: [],
+					tools: [a2aTool("agentX"), a2aTool("agentY")],
+					query: "q",
+					thread: makeThread(),
+				}),
+			);
+			await flush();
+			expect(started).toEqual(["x?", "y?"]);
+			for (const gate of gates) gate.resolve();
+			await done;
+		});
+
+		it("two A2A calls to the same agent in one turn run one after another", async () => {
+			const model = makeModel([
+				streamOf([
+					a2aCall(0, "id_1", "agentX", "first"),
+					a2aCall(1, "id_2", "agentX", "second"),
+				]),
+				streamOf([textChunk("done")]),
+			]);
+			const { a2a, started, gates } = gatedA2A();
+			const svc = new ToolCallingService(makeModelModule(model), a2a);
+
+			const done = drain(
+				svc.run({
+					messages: [],
+					tools: [a2aTool("agentX")],
+					query: "q",
+					thread: makeThread(),
+				}),
+			);
+			await flush();
+			expect(started).toEqual(["first"]);
+			gates[0].resolve();
+			await flush();
+			expect(started).toEqual(["first", "second"]);
+			gates[1].resolve();
+			await done;
+		});
+
+		it("the same agent can be called again in a later turn", async () => {
+			const model = makeModel([
+				streamOf([a2aCall(0, "id_1", "agentX", "first")]),
+				streamOf([a2aCall(0, "id_2", "agentX", "second")]),
+				streamOf([textChunk("done")]),
+			]);
+			const a2a = {
+				useTool: jest.fn(async function* () {
+					return "ok";
+				}),
+			} as unknown as A2AModule;
+			const svc = new ToolCallingService(makeModelModule(model), a2a);
+
+			const { result } = await drain(
+				svc.run({
+					messages: [],
+					tools: [a2aTool("agentX")],
+					query: "q",
+					thread: makeThread(),
+				}),
+			);
+
+			expect(a2a.useTool).toHaveBeenCalledTimes(2);
+			expect(result.toolCallsExecuted).toBe(2);
+		});
+
+		it("an identical request to the same agent is not executed again", async () => {
+			const model = makeModel([
+				streamOf([a2aCall(0, "id_1", "agentX", "same request")]),
+				streamOf([a2aCall(0, "id_2", "agentX", "  same request ")]),
+				streamOf([textChunk("done")]),
+			]);
+			const a2a = {
+				useTool: jest.fn(async function* () {
+					return "ok";
+				}),
+			} as unknown as A2AModule;
+			const svc = new ToolCallingService(makeModelModule(model), a2a);
+
+			await drain(
+				svc.run({
+					messages: [],
+					tools: [a2aTool("agentX")],
+					query: "q",
+					thread: makeThread(),
+				}),
+			);
+
+			expect(a2a.useTool).toHaveBeenCalledTimes(1);
+			expect(model.appendToolResult).toHaveBeenNthCalledWith(
+				2,
+				expect.anything(),
+				{
+					toolCallId: "id_2",
+					toolName: "agentX",
+					content:
+						'A2A agent "agentX" was already asked this exact request. Use the earlier answer.',
+					isError: true,
+				},
+			);
+		});
+
+		it("the 4th call to one agent in a run gets the call-limit error and is not executed", async () => {
+			expect(MAX_A2A_CALLS_PER_AGENT).toBe(3);
+			const model = makeModel([
+				streamOf([
+					a2aCall(0, "id_1", "agentX", "r1"),
+					a2aCall(1, "id_2", "agentX", "r2"),
+				]),
+				streamOf([
+					a2aCall(0, "id_3", "agentX", "r3"),
+					a2aCall(1, "id_4", "agentX", "r4"),
+				]),
+				streamOf([textChunk("done")]),
+			]);
+			const a2a = {
+				useTool: jest.fn(async function* () {
+					return "ok";
+				}),
+			} as unknown as A2AModule;
+			const svc = new ToolCallingService(makeModelModule(model), a2a);
+
+			await drain(
+				svc.run({
+					messages: [],
+					tools: [a2aTool("agentX")],
+					query: "q",
+					thread: makeThread(),
+				}),
+			);
+
+			expect(a2a.useTool).toHaveBeenCalledTimes(3);
+			expect(model.appendToolResult).toHaveBeenNthCalledWith(
+				4,
+				expect.anything(),
+				{
+					toolCallId: "id_4",
+					toolName: "agentX",
+					content: 'A2A agent "agentX" call limit (3) reached for this request.',
+					isError: true,
+				},
+			);
+		});
 	});
 });
