@@ -1,8 +1,11 @@
 import { getManifest } from "@/config/manifest";
 import type { MemoryModule, ModelModule } from "@/modules";
-import type { OnIntentFallback, OnIntentFulfill } from "@/types/agent";
+import type {
+	IntentFallbackContext,
+	OnIntentFallback,
+	OnIntentFulfill,
+} from "@/types/agent";
 import {
-	type FulfillmentResult,
 	type Intent,
 	MessageRole,
 	type ThreadObject,
@@ -22,14 +25,16 @@ import fulfillPrompt from "../prompts/fulfill";
 import toolSelectPrompt from "../prompts/tool-select";
 import type { ToolCallingService } from "../tool-calling.service";
 import type { WorkflowExecutionService } from "../workflow-execution.service";
-import { AggregateService } from "./aggregate.service";
+
+/** Executor stream; a workflow returns false when it failed before its first event. */
+type ExecutorStream = AsyncGenerator<StreamEvent, unknown>;
+type Executor = { triggeredIntent: TriggeredIntent; stream: ExecutorStream };
 
 export class IntentFulfillService {
 	private modelModule: ModelModule;
 	private memoryModule: MemoryModule;
 	private onIntentFallback?: OnIntentFallback;
 	private onIntentFulfill?: OnIntentFulfill;
-	private aggregateService: AggregateService;
 	private piiService?: PIIService;
 	private toolCallingService: ToolCallingService;
 	private workflowExecutionService?: WorkflowExecutionService;
@@ -48,35 +53,286 @@ export class IntentFulfillService {
 		this.toolCallingService = toolCallingService;
 		this.onIntentFallback = onIntentFallback;
 		this.onIntentFulfill = onIntentFulfill;
-		this.aggregateService = new AggregateService(modelModule, memoryModule);
 		this.piiService = piiService;
 		this.workflowExecutionService = workflowExecutionService;
 	}
 
 	/**
-	 * Fulfills the detected intent by generating a streaming response.
+	 * Processes the triggered intents and streams one response.
 	 *
-	 * Manages the complete inference loop including:
-	 * - Loading prompts and conversation history
-	 * - Collecting available tools from modules
-	 * - Executing model inference with tool support
-	 * - Processing tool calls iteratively until completion
-	 * - Streaming results as Server-Sent Events
+	 * 1. Emits a thinking_process per triggered intent (intent name + action plan).
+	 * 2. Picks how to answer:
+	 *    - no matched intent: the `onIntentFallback` stream, else a loop without intent prompts;
+	 *    - one matched intent that is an executor: its stream is the response
+	 *      (a workflow failing before its first event falls back to the loop);
+	 *    - otherwise: executors run first, their text becomes `turn.priorResults`,
+	 *      their other events pass through; then one loop over the prompt intents.
+	 * 3. Saves the streamed text as one MODEL message (PII-masked in MASK mode).
 	 *
-	 * @param query - The user's input query
-	 * @param threadId - Thread identifier for context
-	 * @param thread - Previous conversation history
-	 * @param turn - This turn's attached documents and prior intent results
-	 * @param intent - Optional detected intent with custom prompt
+	 * An "executor" is an intent answered by its own stream: `onIntentFulfill`
+	 * returned one, or it maps to a workflow and the workflow service exists.
+	 *
+	 * @param intents - Triggered intents to process
+	 * @param thread - The thread history
+	 * @param originalQuery - The user's query, sent to the tool loop
+	 * @param turn - This turn's attached documents and prior executor results
+	 * @param signal - Passed to workflow executors
 	 * @returns AsyncGenerator yielding StreamEvent objects
 	 */
-	private async *intentFulfilling(
+	public async *intentFulfill(
+		intents: Array<TriggeredIntent>,
+		thread: ThreadObject,
+		originalQuery: string,
+		turn: TurnContext,
+		signal?: AbortSignal,
+	): AsyncGenerator<StreamEvent> {
+		const streamStartTime = Date.now();
+		loggers.intentStream.info("Stream session started", {
+			threadId: thread.threadId,
+			intentCount: intents.length,
+			startTime: new Date(streamStartTime).toISOString(),
+		});
+
+		for (const triggeredIntent of intents) {
+			loggers.intent.info(
+				`Process intent: ${triggeredIntent.intent?.name}, action plan: ${triggeredIntent.actionPlan}`,
+			);
+			const intentThinking = this.buildIntentThinkingData(triggeredIntent);
+			if (intentThinking) {
+				yield { event: "thinking_process", data: intentThinking };
+			}
+		}
+
+		let finalResponseText = "";
+		let collectionName: string | undefined;
+		for await (const event of this.respond(
+			intents,
+			thread,
+			originalQuery,
+			turn,
+			signal,
+		)) {
+			if (event.event === "text_chunk" && event.data.delta) {
+				finalResponseText += event.data.delta;
+			} else if (event.event === "collection_name") {
+				collectionName = event.data.name;
+			}
+			yield event;
+		}
+
+		// PII filtering on output before saving to memory (mask mode only)
+		if (this.piiService?.getMode() === PIIFilterMode.MASK) {
+			finalResponseText = await this.piiService.filterText(finalResponseText);
+		}
+
+		// Save final response to memory
+		try {
+			await appendTextMessageToThread(
+				this.memoryModule,
+				thread,
+				MessageRole.MODEL,
+				finalResponseText,
+				collectionName ? { collectionName } : undefined,
+			);
+		} catch (error) {
+			loggers.intentStream.error("Error adding message to thread", error);
+		}
+
+		const streamEndTime = Date.now();
+		loggers.intentStream.info("Stream session completed", {
+			threadId: thread.threadId,
+			duration: `${streamEndTime - streamStartTime}ms`,
+			endTime: new Date(streamEndTime).toISOString(),
+		});
+	}
+
+	/** Chooses the executors / loop for this turn and streams their events. */
+	private async *respond(
+		intents: TriggeredIntent[],
+		thread: ThreadObject,
+		query: string,
+		turn: TurnContext,
+		signal?: AbortSignal,
+	): AsyncGenerator<StreamEvent> {
+		const matched = intents.filter((t) => t.intent);
+
+		if (matched.length === 0) {
+			const fallback = this.onIntentFallback?.(
+				this.hookContext(intents[0] ?? { subquery: query }, thread, turn),
+			);
+			if (fallback) {
+				loggers.intent.info("No intent matched, using fallback handler");
+				yield* fallback;
+				return;
+			}
+			yield* this.toolLoop(query, thread, turn, []);
+			return;
+		}
+
+		const executors = matched.map((triggeredIntent) => ({
+			triggeredIntent,
+			stream: this.executorStream(triggeredIntent, thread, turn, signal),
+		}));
+		const running = executors.filter(
+			(e): e is Executor => e.stream !== undefined,
+		);
+
+		if (matched.length === 1 && running.length === 1) {
+			const completed = yield* running[0].stream;
+			if (completed !== false) return;
+			yield* this.toolLoop(query, thread, turn, [matched[0].intent as Intent]);
+			return;
+		}
+
+		const fellBack = new Set<TriggeredIntent>();
+		if (running.length > 0) {
+			for (const outcome of await this.runExecutors(running)) {
+				if (!outcome.completed) {
+					fellBack.add(outcome.triggeredIntent);
+					continue;
+				}
+				turn.priorResults.push(outcome.text);
+				yield* outcome.events;
+			}
+		}
+
+		const promptIntents = executors
+			.filter((e) => !e.stream || fellBack.has(e.triggeredIntent))
+			.map((e) => e.triggeredIntent.intent as Intent);
+		yield* this.toolLoop(query, thread, turn, promptIntents);
+	}
+
+	/**
+	 * Runs executors together and buffers each one's events until all finish.
+	 * Text is concatenated per executor; other events are kept in order.
+	 * `completed: false` marks a workflow that failed before its first event.
+	 */
+	// ponytail: buffers until every executor finishes; swap for a streaming merge so events flow as they arrive.
+	private async runExecutors(running: Executor[]) {
+		return Promise.all(
+			running.map(async ({ triggeredIntent, stream }) => {
+				const events: StreamEvent[] = [];
+				let text = "";
+				let result = await stream.next();
+				while (!result.done) {
+					const event = result.value;
+					if (event.event === "text_chunk") {
+						text += event.data.delta ?? "";
+					} else {
+						events.push(event);
+					}
+					result = await stream.next();
+				}
+				return {
+					triggeredIntent,
+					events,
+					text,
+					completed: result.value !== false,
+				};
+			}),
+		);
+	}
+
+	/**
+	 * Returns the stream of an executor intent, or undefined for a prompt intent.
+	 * The `onIntentFulfill` hook takes precedence over a mapped workflow.
+	 */
+	private executorStream(
+		triggeredIntent: TriggeredIntent,
+		thread: ThreadObject,
+		turn: TurnContext,
+		signal?: AbortSignal,
+	): ExecutorStream | undefined {
+		const hooked = this.onIntentFulfill?.(
+			this.hookContext(triggeredIntent, thread, turn),
+		);
+		if (hooked !== undefined) return hooked;
+
+		const workflowId = triggeredIntent.intent?.workflowId;
+		if (workflowId && this.workflowExecutionService) {
+			return this.workflowStream(triggeredIntent, workflowId, thread, signal);
+		}
+		return undefined;
+	}
+
+	/**
+	 * Context handed to host hooks. Hosts read `thread.messages`, so the
+	 * attached documents ride along as a trailing USER message on a copy;
+	 * the stored thread is never touched.
+	 */
+	private hookContext(
+		triggeredIntent: TriggeredIntent,
+		thread: ThreadObject,
+		turn: TurnContext,
+	): IntentFallbackContext {
+		return {
+			triggeredIntent,
+			thread: turn.attachedDocuments
+				? {
+						...thread,
+						messages: [
+							...thread.messages,
+							createTextMessage(MessageRole.USER, turn.attachedDocuments),
+						],
+					}
+				: thread,
+			history: toModelHistory(thread, turn),
+		};
+	}
+
+	/**
+	 * Runs an intent's mapped workflow. Returns false when the workflow fails
+	 * before producing any event (unknown id, missing definition) so the caller
+	 * answers that intent with the loop instead — a stale mapping never disables
+	 * the intent. Failures after streaming started are rethrown to avoid
+	 * duplicating a partial response.
+	 */
+	private async *workflowStream(
+		triggeredIntent: TriggeredIntent,
+		workflowId: string,
+		thread: ThreadObject,
+		signal?: AbortSignal,
+	): AsyncGenerator<StreamEvent, boolean> {
+		const { subquery = "", intent } = triggeredIntent;
+		loggers.intent.info("Fulfilling intent via mapped workflow", {
+			intentName: intent?.name,
+			workflowId,
+		});
+
+		let yielded = false;
+		try {
+			const stream = (
+				this.workflowExecutionService as WorkflowExecutionService
+			).executeIntentWorkflowStream(workflowId, thread, subquery, signal);
+			for await (const event of stream) {
+				yielded = true;
+				yield event;
+			}
+			return true;
+		} catch (error) {
+			if (yielded) {
+				throw error;
+			}
+			loggers.intent.warn(
+				"Intent workflow unavailable, falling back to prompt fulfillment",
+				{ intentName: intent?.name, workflowId, error },
+			);
+			return false;
+		}
+	}
+
+	/**
+	 * The tool loop: one model conversation over the matched prompt intents.
+	 * The system prompt carries one section per intent; the first model call
+	 * is `required` if any of those intents requires a tool.
+	 */
+	private async *toolLoop(
 		query: string,
 		thread: ThreadObject,
 		turn: TurnContext,
-		intent?: Intent,
+		intents: Intent[],
 	): AsyncGenerator<StreamEvent> {
-		const prompt = await fulfillPrompt(this.memoryModule, intent);
+		const prompt = await fulfillPrompt(this.memoryModule, intents);
 
 		const modelInstance = this.modelModule.getModel();
 		const messages = modelInstance.generateMessages({
@@ -100,333 +356,17 @@ export class IntentFulfillService {
 			tools,
 			query,
 			thread,
-			toolChoice: intent?.toolChoice === "required" ? "required" : "auto",
+			toolChoice: intents.some((i) => i.toolChoice === "required")
+				? "required"
+				: "auto",
 		});
 
-		let result = await stream.next();
-		while (!result.done) {
-			yield result.value;
-			result = await stream.next();
-		}
+		const result = yield* stream;
 
 		loggers.intent.debug("Intent fulfillment completed", {
 			threadId: thread.threadId,
-			toolCallsExecuted: result.value.toolCallsExecuted,
-			intentName: intent?.name,
-		});
-	}
-
-	/**
-	 * Returns the appropriate stream for a triggered intent.
-	 * Uses fallback handler if no intent matched and fallback is configured.
-	 */
-	private getIntentStream(
-		triggeredIntent: TriggeredIntent,
-		thread: ThreadObject,
-		turn: TurnContext,
-	): AsyncGenerator<StreamEvent> | undefined {
-		const { subquery = "", intent } = triggeredIntent;
-
-		if (intent && this.onIntentFulfill) {
-			const stream = this.onIntentFulfill(
-				this.hookContext(triggeredIntent, thread, turn),
-			);
-			if (stream !== undefined) return stream;
-		}
-
-		if (!intent && this.onIntentFallback) {
-			loggers.intent.info("No intent matched, calling fallback handler");
-			const fallbackStream = this.onIntentFallback(
-				this.hookContext(triggeredIntent, thread, turn),
-			);
-			if (fallbackStream !== undefined) {
-				return fallbackStream;
-			}
-		}
-
-		if (intent?.workflowId && this.workflowExecutionService) {
-			return this.intentWorkflowFulfilling(triggeredIntent, thread, turn);
-		}
-
-		return this.intentFulfilling(subquery, thread, turn, intent);
-	}
-
-	/**
-	 * Context handed to host hooks. Hosts read `thread.messages`, so the
-	 * attached documents ride along as a trailing USER message on a copy;
-	 * the stored thread is never touched.
-	 */
-	private hookContext(
-		triggeredIntent: TriggeredIntent,
-		thread: ThreadObject,
-		turn: TurnContext,
-	) {
-		return {
-			triggeredIntent,
-			thread: turn.attachedDocuments
-				? {
-						...thread,
-						messages: [
-							...thread.messages,
-							createTextMessage(MessageRole.USER, turn.attachedDocuments),
-						],
-					}
-				: thread,
-			history: toModelHistory(thread, turn),
-		};
-	}
-
-	/**
-	 * Fulfills an intent by running its mapped workflow. If the workflow
-	 * fails before producing any event (unknown id, missing definition),
-	 * falls back to the prompt-based fulfillment path so a stale mapping
-	 * never disables the intent. Failures after streaming started are
-	 * rethrown to avoid duplicating a partial response.
-	 */
-	private async *intentWorkflowFulfilling(
-		triggeredIntent: TriggeredIntent,
-		thread: ThreadObject,
-		turn: TurnContext,
-	): AsyncGenerator<StreamEvent> {
-		const { subquery = "", intent } = triggeredIntent;
-		const workflowId = intent?.workflowId;
-		if (!workflowId || !this.workflowExecutionService) {
-			yield* this.intentFulfilling(subquery, thread, turn, intent);
-			return;
-		}
-
-		loggers.intent.info("Fulfilling intent via mapped workflow", {
-			intentName: intent?.name,
-			workflowId,
-		});
-
-		let yielded = false;
-		try {
-			const stream = this.workflowExecutionService.executeIntentWorkflowStream(
-				workflowId,
-				thread,
-				subquery,
-			);
-			for await (const event of stream) {
-				yielded = true;
-				yield event;
-			}
-			return;
-		} catch (error) {
-			if (yielded) {
-				throw error;
-			}
-			loggers.intent.warn(
-				"Intent workflow unavailable, falling back to prompt fulfillment",
-				{ intentName: intent?.name, workflowId, error },
-			);
-		}
-
-		yield* this.intentFulfilling(subquery, thread, turn, intent);
-	}
-
-	/**
-	 * Processes all triggered intents and generates a unified response.
-	 *
-	 * Workflow:
-	 * 1. Process each intent sequentially, collecting results
-	 * 2. Yield thinking_process events for progress visibility
-	 * 3. Use AggregateService to unify results if needsAggregation is true
-	 * 4. Stream the final (possibly aggregated) response
-	 *
-	 * @param intents - Array of triggered intents to process
-	 * @param thread - The thread history
-	 * @param originalQuery - The user's original query (for aggregate context)
-	 * @param needsAggregation - Whether the results need to be aggregated
-	 * @param turn - This turn's attached documents and prior intent results
-	 * @returns AsyncGenerator yielding StreamEvent objects
-	 */
-	public async *intentFulfill(
-		intents: Array<TriggeredIntent>,
-		thread: ThreadObject,
-		originalQuery: string,
-		needsAggregation: boolean,
-		turn: TurnContext,
-	): AsyncGenerator<StreamEvent> {
-		const streamStartTime = Date.now();
-		loggers.intentStream.info("Stream session started", {
-			threadId: thread.threadId,
-			intentCount: intents.length,
-			needsAggregation,
-			startTime: new Date(streamStartTime).toISOString(),
-		});
-
-		let finalResponseText = "";
-		let collectionName: string | undefined;
-
-		if (intents.length <= 1) {
-			// Single intent: stream response directly
-			const triggeredIntent = intents[0];
-			if (!triggeredIntent) {
-				return;
-			}
-
-			const { subquery = "", intent, actionPlan } = triggeredIntent;
-			loggers.intent.info(
-				`Process single intent: ${subquery}, ${intent?.name}`,
-			);
-			loggers.intent.info(`Action plan: ${actionPlan}`);
-
-			const intentThinking = this.buildIntentThinkingData(triggeredIntent);
-			if (intentThinking) {
-				yield { event: "thinking_process", data: intentThinking };
-			}
-
-			// Get the stream for this intent
-			const stream = this.getIntentStream(triggeredIntent, thread, turn);
-			if (!stream) {
-				return;
-			}
-
-			// Stream response directly
-			for await (const event of stream) {
-				if (event.event === "text_chunk" && event.data.delta) {
-					finalResponseText += event.data.delta;
-				} else if (event.event === "collection_name") {
-					collectionName = event.data.name;
-				}
-				yield event;
-			}
-		} else if (!needsAggregation) {
-			// Multiple intents but no aggregation needed: collect intermediate results, stream only last
-			for (let i = 0; i < intents.length; i++) {
-				const triggeredIntent = intents[i];
-				const { subquery = "", intent, actionPlan } = triggeredIntent;
-				loggers.intent.info(`Process query: ${subquery}, ${intent?.name}`);
-				loggers.intent.info(`Action plan: ${actionPlan}`);
-
-				const isLastIntent = i === intents.length - 1;
-
-				const intentThinking = this.buildIntentThinkingData(triggeredIntent);
-				if (intentThinking) {
-					yield { event: "thinking_process", data: intentThinking };
-				}
-
-				// Get the stream for this intent
-				const stream = this.getIntentStream(triggeredIntent, thread, turn);
-				if (!stream) {
-					continue;
-				}
-
-				if (isLastIntent) {
-					// Stream last intent response directly
-					for await (const event of stream) {
-						if (event.event === "text_chunk" && event.data.delta) {
-							finalResponseText += event.data.delta;
-						} else if (event.event === "collection_name") {
-							collectionName = event.data.name;
-						}
-						yield event;
-					}
-				} else {
-					// Collect intermediate results without streaming text_chunk
-					let responseText = "";
-					for await (const event of stream) {
-						if (event.event === "text_chunk" && event.data.delta) {
-							responseText += event.data.delta;
-						} else if (event.event === "collection_name") {
-							collectionName = event.data.name;
-						} else if (event.event === "thinking_process") {
-							// Tool execution thinking_process events are yielded immediately
-							yield event;
-						}
-					}
-					// Intermediate result becomes context for the next intent
-					turn.priorResults.push(responseText);
-				}
-			}
-		} else {
-			// Multi-intent mode with aggregation: collect all results then aggregate
-			const fulfillmentResults: FulfillmentResult[] = [];
-
-			for (let i = 0; i < intents.length; i++) {
-				const triggeredIntent = intents[i];
-				const { subquery = "", intent, actionPlan } = triggeredIntent;
-				loggers.intent.info(`Process query: ${subquery}, ${intent?.name}`);
-				loggers.intent.info(`Action plan: ${actionPlan}`);
-
-				// Previous result becomes context for inference (not stored in memory)
-				if (fulfillmentResults.length > 0) {
-					const lastResult = fulfillmentResults[fulfillmentResults.length - 1];
-					turn.priorResults.push(lastResult.response);
-				}
-
-				const intentThinking = this.buildIntentThinkingData(triggeredIntent);
-				if (intentThinking) {
-					yield { event: "thinking_process", data: intentThinking };
-				}
-
-				// Get the stream for this intent
-				const stream = this.getIntentStream(triggeredIntent, thread, turn);
-				if (!stream) {
-					continue;
-				}
-
-				// Collect response text (don't yield text_chunk yet)
-				let responseText = "";
-				for await (const event of stream) {
-					if (event.event === "text_chunk" && event.data.delta) {
-						responseText += event.data.delta;
-					} else if (event.event === "collection_name") {
-						collectionName = event.data.name;
-					} else if (event.event === "thinking_process") {
-						// Tool execution thinking_process events are yielded immediately
-						yield event;
-					}
-				}
-
-				fulfillmentResults.push({
-					subquery,
-					intent,
-					actionPlan,
-					response: responseText,
-				});
-			}
-
-			// Aggregate step: generate unified response
-			const aggregateStream = this.aggregateService.aggregate(
-				originalQuery,
-				fulfillmentResults,
-			);
-
-			for await (const event of aggregateStream) {
-				if (event.event === "text_chunk" && event.data.delta) {
-					finalResponseText += event.data.delta;
-				}
-				yield event;
-			}
-		}
-
-		// PII filtering on output before saving to memory (mask mode only)
-		if (this.piiService?.getMode() === PIIFilterMode.MASK) {
-			finalResponseText = await this.piiService.filterText(finalResponseText);
-		}
-
-		// Save final response to memory
-		try {
-			await appendTextMessageToThread(
-				this.memoryModule,
-				thread,
-				MessageRole.MODEL,
-				finalResponseText,
-				collectionName ? { collectionName } : undefined,
-			);
-		} catch (error) {
-			loggers.intentStream.error("Error adding message to thread", error);
-		}
-
-		const streamEndTime = Date.now();
-		const streamDuration = streamEndTime - streamStartTime;
-
-		loggers.intentStream.info("Stream session completed", {
-			threadId: thread.threadId,
-			duration: `${streamDuration}ms`,
-			endTime: new Date(streamEndTime).toISOString(),
+			toolCallsExecuted: result.toolCallsExecuted,
+			intentNames: intents.map((i) => i.name),
 		});
 	}
 

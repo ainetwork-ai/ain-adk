@@ -172,21 +172,6 @@ export type IntentTriggerResult = {
 	needsAggregation: boolean;
 };
 
-/**
- * Result of fulfilling a single intent.
- * Used to collect all results before the rewrite step.
- */
-export type FulfillmentResult = {
-	/** Original subquery that was processed */
-	subquery: string;
-	/** Matched intent (may be undefined if no match) */
-	intent?: Intent;
-	/** Action plan description */
-	actionPlan?: string;
-	/** Response text generated for this intent */
-	response: string;
-};
-
 export interface WorkflowTaskAgent {
 	protocol: "A2A";
 	connectorName: string;

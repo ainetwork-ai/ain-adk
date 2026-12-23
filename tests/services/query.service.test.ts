@@ -62,7 +62,6 @@ function makeHarness() {
 				_intents,
 				fulfillThread: ThreadObject,
 				_query,
-				_needsAggregation,
 				turn: TurnContext,
 			) => {
 				threadMessagesAtFulfill = fulfillThread.messages.map(

@@ -1,7 +1,10 @@
 import type { MemoryModule } from "@/modules";
 import type { Intent } from "@/types/memory";
 
-async function fulfillPrompt(memoryModule: MemoryModule, intent?: Intent) {
+async function fulfillPrompt(
+	memoryModule: MemoryModule,
+	intents: Intent[] = [],
+): Promise<string> {
 	const agentMemory = memoryModule.getAgentMemory();
 	const agentPrompt = agentMemory ? await agentMemory.getAgentPrompt() : "";
 
@@ -45,7 +48,12 @@ Refer to the usage instructions below for each <tool_type>.
 
 ${agentPrompt}
 
-${intent?.prompt || ""}
+${intents
+	.map(
+		(intent) =>
+			`<intent name="${intent.name}">\n${intent.prompt ?? ""}\n</intent>`,
+	)
+	.join("\n\n")}
 	`.trim();
 }
 

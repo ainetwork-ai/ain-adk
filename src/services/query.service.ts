@@ -212,11 +212,8 @@ export class QueryService {
 			query,
 			thread,
 		);
-		const { intents: triggeredIntents, needsAggregation } = triggerResult;
-		loggers.intent.debug("Triggered intents", {
-			triggeredIntents,
-			needsAggregation,
-		});
+		const { intents: triggeredIntents } = triggerResult;
+		loggers.intent.debug("Triggered intents", { triggeredIntents });
 
 		// only add for storage, not for inference
 		// use displayQuery for better UX in enterprise application
@@ -255,12 +252,11 @@ export class QueryService {
 			priorResults: [],
 		};
 
-		// 3. intent fulfillment (with rewrite step)
+		// 3. intent fulfillment
 		const stream = this.intentFulfillService.intentFulfill(
 			triggeredIntents,
 			thread,
 			query,
-			needsAggregation,
 			turn,
 		);
 
