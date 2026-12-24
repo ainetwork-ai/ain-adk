@@ -173,7 +173,11 @@ export class IntentFulfillService {
 		}
 	}
 
-	/** Chooses the executors / loop for this turn and streams their events. */
+	/**
+	 * Chooses the executors / loop for this turn and streams their events.
+	 * Checks the signal before each executor and before the loop: once aborted,
+	 * nothing new starts.
+	 */
 	private async *respond(
 		intents: TriggeredIntent[],
 		thread: ThreadObject,
@@ -182,10 +186,16 @@ export class IntentFulfillService {
 		signal?: AbortSignal,
 	): AsyncGenerator<StreamEvent> {
 		const matched = intents.filter((t) => t.intent);
+		if (signal?.aborted) return;
 
 		if (matched.length === 0) {
 			const fallback = this.onIntentFallback?.(
-				this.hookContext(intents[0] ?? { subquery: query }, thread, turn),
+				this.hookContext(
+					intents[0] ?? { subquery: query },
+					thread,
+					turn,
+					signal,
+				),
 			);
 			if (fallback) {
 				loggers.intent.info("No intent matched, using fallback handler");
@@ -199,6 +209,7 @@ export class IntentFulfillService {
 		if (matched.length === 1) {
 			const stream = this.executorStream(matched[0], thread, turn, signal);
 			if (stream && (yield* stream) !== false) return;
+			if (signal?.aborted) return;
 			yield* this.toolLoop(
 				query,
 				thread,
@@ -214,6 +225,7 @@ export class IntentFulfillService {
 		// `history` holds the earlier executors' results.
 		const promptIntents: Intent[] = [];
 		for (const triggeredIntent of matched) {
+			if (signal?.aborted) return;
 			const stream = this.executorStream(triggeredIntent, thread, turn, signal);
 			const { text, completed } = stream
 				? yield* this.withheldText(stream)
@@ -221,6 +233,7 @@ export class IntentFulfillService {
 			if (!completed) promptIntents.push(triggeredIntent.intent as Intent);
 			else if (text) turn.priorResults.push(text);
 		}
+		if (signal?.aborted) return;
 		yield* this.toolLoop(query, thread, turn, promptIntents, signal);
 	}
 
@@ -261,7 +274,7 @@ export class IntentFulfillService {
 		signal?: AbortSignal,
 	): ExecutorStream | undefined {
 		const hooked = this.onIntentFulfill?.(
-			this.hookContext(triggeredIntent, thread, turn),
+			this.hookContext(triggeredIntent, thread, turn, signal),
 		);
 		if (hooked !== undefined) return hooked;
 
@@ -281,6 +294,7 @@ export class IntentFulfillService {
 		triggeredIntent: TriggeredIntent,
 		thread: ThreadObject,
 		turn: TurnContext,
+		signal?: AbortSignal,
 	): IntentFallbackContext {
 		return {
 			triggeredIntent,
@@ -294,6 +308,7 @@ export class IntentFulfillService {
 					}
 				: thread,
 			history: toModelHistory(thread, turn),
+			signal,
 		};
 	}
 

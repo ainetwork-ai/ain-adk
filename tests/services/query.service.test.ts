@@ -170,6 +170,33 @@ describe("QueryService.handleQuery with documentIds", () => {
 	});
 });
 
+describe("QueryService.handleQuery abort on an existing thread", () => {
+	it("persists no user message when aborted during routing", async () => {
+		const h = makeHarness();
+		const controller = new AbortController();
+		(
+			h.service as unknown as {
+				intentTriggerService: { intentTriggering: jest.Mock };
+			}
+		).intentTriggerService.intentTriggering.mockImplementation(async () => {
+			controller.abort();
+			return { intents: [{ subquery: "q" }] };
+		});
+		const events: unknown[] = [];
+		for await (const event of h.service.handleQuery(
+			{ type: ThreadType.CHAT, userId: "u1", threadId: "t1" },
+			{ query: "q" },
+			undefined,
+			controller.signal,
+		)) {
+			events.push(event);
+		}
+		expect(events).toEqual([]);
+		expect(h.addMessagesToThread).not.toHaveBeenCalled();
+		expect(h.intentFulfillService.intentFulfill).not.toHaveBeenCalled();
+	});
+});
+
 describe("QueryService.handleQuery model context", () => {
 	it("passes projected history without thinking labels to the model", async () => {
 		const thread: ThreadObject = {
@@ -256,11 +283,10 @@ describe("QueryService.handleQuery on a new thread", () => {
 			getModel: () => ({ fetch, generateMessages: (p: unknown) => [p] }),
 			getModelOptions: () => ({}),
 		} as unknown as ModelModule;
+		const createThread = jest.fn(async () => undefined);
+		const addMessagesToThread = jest.fn(async () => undefined);
 		const memoryModule = {
-			getThreadMemory: () => ({
-				createThread: jest.fn(async () => undefined),
-				addMessagesToThread: jest.fn(async () => undefined),
-			}),
+			getThreadMemory: () => ({ createThread, addMessagesToThread }),
 			getAgentMemory: () => undefined,
 			getDocumentMemory: () => undefined,
 			getIntentMemory: () => ({
@@ -281,7 +307,14 @@ describe("QueryService.handleQuery on a new thread", () => {
 			new IntentTriggerService(modelModule, memoryModule, "multi"),
 			intentFulfillService,
 		);
-		return { service, fetch, fetchGates };
+		return {
+			service,
+			fetch,
+			fetchGates,
+			createThread,
+			addMessagesToThread,
+			intentFulfillService,
+		};
 	}
 
 	let warn: jest.SpyInstance;
@@ -304,6 +337,119 @@ describe("QueryService.handleQuery on a new thread", () => {
 		expect(h.fetch).toHaveBeenCalledTimes(2);
 		for (const open of h.fetchGates) open();
 		await done;
+	});
+
+	it("passes the abort signal to title generation and routing", async () => {
+		const h = makeNewThreadHarness();
+		const signal = new AbortController().signal;
+		const done = drain(
+			h.service.handleQuery(
+				{ type: ThreadType.CHAT, userId: "u1" },
+				{ query: "새 질문" },
+				undefined,
+				signal,
+			),
+		);
+		await new Promise((r) => setImmediate(r));
+		for (const open of h.fetchGates) open();
+		await done;
+		const signals = h.fetch.mock.calls.map(
+			(c) => ((c as unknown[])[1] as { signal?: AbortSignal }).signal,
+		);
+		expect(signals).toEqual([signal, signal]);
+	});
+
+	it("ends quietly when aborted while routing: no thread, no message, no events", async () => {
+		const h = makeNewThreadHarness();
+		const controller = new AbortController();
+		const events: unknown[] = [];
+		const collect = (async () => {
+			for await (const event of h.service.handleQuery(
+				{ type: ThreadType.CHAT, userId: "u1" },
+				{ query: "새 질문" },
+				undefined,
+				controller.signal,
+			)) {
+				events.push(event);
+			}
+		})();
+		await new Promise((r) => setImmediate(r));
+		controller.abort();
+		for (const open of h.fetchGates) open();
+		await collect;
+		expect(events).toEqual([]);
+		expect(h.createThread).not.toHaveBeenCalled();
+		expect(h.addMessagesToThread).not.toHaveBeenCalled();
+		expect(h.intentFulfillService.intentFulfill).not.toHaveBeenCalled();
+	});
+
+	it("creates no workflow thread with a given title when aborted while routing", async () => {
+		const h = makeNewThreadHarness();
+		const controller = new AbortController();
+		const events: unknown[] = [];
+		const collect = (async () => {
+			for await (const event of h.service.handleQuery(
+				{ type: ThreadType.WORKFLOW, userId: "u1", title: "주간 보고" },
+				{ query: "새 질문" },
+				undefined,
+				controller.signal,
+			)) {
+				events.push(event);
+			}
+		})();
+		await new Promise((r) => setImmediate(r));
+		controller.abort();
+		for (const open of h.fetchGates) open();
+		await collect;
+		expect(events).toEqual([]);
+		expect(h.createThread).not.toHaveBeenCalled();
+		expect(h.fetch).toHaveBeenCalledTimes(1); // routing only, no title call
+	});
+
+	it("ends quietly when routing throws because of the abort", async () => {
+		const h = makeNewThreadHarness();
+		const controller = new AbortController();
+		h.fetch.mockImplementation(async () => {
+			controller.abort();
+			throw new Error("Request was aborted.");
+		});
+		const errorSpy = jest
+			.spyOn(loggers.intent, "error")
+			.mockImplementation(() => loggers.intent);
+		const events: unknown[] = [];
+		for await (const event of h.service.handleQuery(
+			{ type: ThreadType.CHAT, userId: "u1" },
+			{ query: "새 질문" },
+			undefined,
+			controller.signal,
+		)) {
+			events.push(event);
+		}
+		errorSpy.mockRestore();
+		expect(events).toEqual([]);
+		expect(h.createThread).not.toHaveBeenCalled();
+		expect(h.addMessagesToThread).not.toHaveBeenCalled();
+	});
+
+	it("still propagates a routing error when not aborted", async () => {
+		const h = makeNewThreadHarness();
+		h.fetch.mockImplementation(async () => {
+			throw new Error("router down");
+		});
+		const errorSpy = jest
+			.spyOn(loggers.intent, "error")
+			.mockImplementation(() => loggers.intent);
+		await expect(
+			drain(
+				h.service.handleQuery(
+					{ type: ThreadType.CHAT, userId: "u1" },
+					{ query: "새 질문" },
+					undefined,
+					new AbortController().signal,
+				),
+			),
+		).rejects.toThrow("router down");
+		errorSpy.mockRestore();
 	});
 
 	it("still emits thread_id before any fulfillment event", async () => {

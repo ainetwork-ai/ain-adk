@@ -72,6 +72,7 @@ export class QueryService {
 	public async generateTitle(
 		query: string,
 		options?: ModelFetchOptions,
+		signal?: AbortSignal,
 	): Promise<string> {
 		const DEFAULT_TITLE = "New Chat";
 		try {
@@ -81,10 +82,10 @@ export class QueryService {
 				query,
 				systemPrompt: await generateTitlePrompt(this.memoryModule),
 			});
-			const response = await modelInstance.fetch(
-				messages,
-				options ?? modelOptions,
-			);
+			const response = await modelInstance.fetch(messages, {
+				...(options ?? modelOptions),
+				signal,
+			});
 			return response.content || DEFAULT_TITLE;
 		} catch (error) {
 			loggers.intent.error("Error generating title", {
@@ -125,7 +126,8 @@ export class QueryService {
 	 * @param threadMetadata.threadId - Optional thread identifier
 	 * @param query - The user's input query
 	 * @param isA2A - Called from the A2A server (an unknown threadId creates the thread)
-	 * @param signal - Aborts the fulfillment when the client goes away
+	 * @param signal - Aborts the request when the client goes away; an abort
+	 *   before fulfillment starts ends quietly with nothing stored
 	 * @returns AsyncGenerator yielding StreamEvent objects for SSE
 	 */
 	public async *handleQuery(
@@ -193,17 +195,31 @@ export class QueryService {
 		let triggerResult:
 			| Awaited<ReturnType<IntentTriggerService["intentTriggering"]>>
 			| undefined;
-		if (!thread) {
-			let title: string;
-			if (type === ThreadType.WORKFLOW && inputTitle) {
-				title = inputTitle;
-			} else {
-				// A new thread has no history, so routing need not wait for it.
-				[title, triggerResult] = await Promise.all([
-					this.generateTitle(query, options),
-					this.intentTriggerService.intentTriggering(query, undefined),
-				]);
+		// Routing (and title) may be cut short by the client leaving: end
+		// quietly before anything is stored. Other errors propagate.
+		const untilAbort = async <T>(work: Promise<T>): Promise<T | undefined> => {
+			try {
+				const result = await work;
+				return signal?.aborted ? undefined : result;
+			} catch (error) {
+				if (signal?.aborted) return undefined;
+				throw error;
 			}
+		};
+		if (!thread) {
+			// A new thread has no history, so routing need not wait for it, and
+			// routes before the thread exists so an abort leaves nothing behind.
+			const started = await untilAbort(
+				Promise.all([
+					type === ThreadType.WORKFLOW && inputTitle
+						? inputTitle
+						: this.generateTitle(query, options, signal),
+					this.intentTriggerService.intentTriggering(query, undefined, signal),
+				]),
+			);
+			if (!started) return;
+			const [title, routed] = started;
+			triggerResult = routed;
 			const metadata: ThreadMetadata = (await threadMemory?.createThread(
 				type,
 				userId,
@@ -219,11 +235,11 @@ export class QueryService {
 			};
 		}
 
-		// 2. intent triggering (already done above for a new, untitled thread)
-		triggerResult ??= await this.intentTriggerService.intentTriggering(
-			query,
-			thread,
+		// 2. intent triggering (already done above for a new thread)
+		triggerResult ??= await untilAbort(
+			this.intentTriggerService.intentTriggering(query, thread, signal),
 		);
+		if (!triggerResult) return;
 		const { intents: triggeredIntents } = triggerResult;
 		loggers.intent.debug("Triggered intents", { triggeredIntents });
 

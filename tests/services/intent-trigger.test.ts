@@ -122,6 +122,16 @@ describe("IntentTriggerService", () => {
 		expect(options.responseSchema?.name).toBe("intent_routing");
 	});
 
+	it("passes the abort signal to the model call", async () => {
+		const { service, fetch } = setup(routed("a"), "multi");
+		const signal = new AbortController().signal;
+		await service.intentTriggering(query, undefined, signal);
+		const options = (fetch.mock.calls[0] as unknown[])[1] as {
+			signal?: AbortSignal;
+		};
+		expect(options.signal).toBe(signal);
+	});
+
 	it("transcript excludes thinking labels and uses metadata.query", async () => {
 		const msg = (
 			id: string,

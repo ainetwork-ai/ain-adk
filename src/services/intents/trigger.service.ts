@@ -34,11 +34,13 @@ export class IntentTriggerService {
 	/**
 	 * @param query - The user's input query
 	 * @param thread - The thread history
+	 * @param signal - Aborts the routing model call
 	 * @returns matched intents, each carrying the original query as subquery
 	 */
 	public async intentTriggering(
 		query: string,
 		thread: ThreadObject | undefined,
+		signal?: AbortSignal,
 	): Promise<IntentTriggerResult> {
 		const fallback = { intents: [{ subquery: query }] };
 		const mode = this.mode ?? (isMultiIntentDisabled() ? "single" : "multi");
@@ -91,6 +93,7 @@ Based on the above conversation history, analyze the last user question and iden
 		const response = await modelInstance.fetch(messages, {
 			...this.modelModule.getModelOptions(),
 			responseSchema: INTENT_ROUTING_SCHEMA,
+			signal,
 		});
 		if (!response.content) {
 			loggers.intent.warn("Cannot extract intent from query");

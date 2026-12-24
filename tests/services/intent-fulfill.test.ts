@@ -539,6 +539,93 @@ describe("IntentFulfillService.intentFulfill", () => {
 		expect(ctx.addMessagesToThread).not.toHaveBeenCalled();
 	});
 
+	describe("abort before and between steps", () => {
+		it("already aborted → no executor, no loop, nothing saved", async () => {
+			const controller = new AbortController();
+			controller.abort();
+			const onIntentFulfill = jest.fn(() => workflowOf(text("결과")));
+			const onIntentFallback = jest.fn(() => workflowOf(text("폴백")));
+			const ctx = build({ onIntentFulfill, onIntentFallback });
+			await fulfill(ctx, [{ subquery: QUERY, intent: intent("a") }], controller.signal);
+			await fulfill(ctx, [{ subquery: QUERY }], controller.signal);
+			await fulfill(
+				ctx,
+				[
+					{ subquery: QUERY, intent: intent("a") },
+					{ subquery: QUERY, intent: intent("b") },
+				],
+				controller.signal,
+			);
+			expect(onIntentFulfill).not.toHaveBeenCalled();
+			expect(onIntentFallback).not.toHaveBeenCalled();
+			expect(ctx.runs).toHaveLength(0);
+			expect(ctx.addMessagesToThread).not.toHaveBeenCalled();
+		});
+
+		it("aborted during the first executor → the next executor and the loop do not start", async () => {
+			const controller = new AbortController();
+			const called: string[] = [];
+			const ctx = build({
+				onIntentFulfill: ({ triggeredIntent }) => {
+					const name = triggeredIntent.intent?.name as string;
+					called.push(name);
+					if (name !== "first") return undefined;
+					return (async function* () {
+						yield text("첫 결과");
+						controller.abort();
+					})();
+				},
+			});
+			await fulfill(
+				ctx,
+				[
+					{ subquery: QUERY, intent: intent("first") },
+					{ subquery: QUERY, intent: intent("second") },
+				],
+				controller.signal,
+			);
+			expect(called).toEqual(["first"]);
+			expect(ctx.runs).toHaveLength(0);
+			// Executor text is withheld in multi mode, so there is no text to save.
+			expect(ctx.addMessagesToThread).not.toHaveBeenCalled();
+		});
+
+		it("single workflow failing after an abort → no loop fallback", async () => {
+			const controller = new AbortController();
+			const ctx = build({
+				workflow: async function* () {
+					controller.abort();
+					throw new Error("aborted");
+				},
+			});
+			await fulfill(
+				ctx,
+				[{ subquery: QUERY, intent: intent("report", { workflowId: "wf-1" }) }],
+				controller.signal,
+			);
+			expect(ctx.runs).toHaveLength(0);
+			expect(ctx.addMessagesToThread).not.toHaveBeenCalled();
+		});
+
+		it("hooks receive the signal in their context", async () => {
+			const signal = new AbortController().signal;
+			const seen: Array<AbortSignal | undefined> = [];
+			const ctx = build({
+				onIntentFulfill: (c) => {
+					seen.push(c.signal);
+					return undefined;
+				},
+				onIntentFallback: (c) => {
+					seen.push(c.signal);
+					return undefined;
+				},
+			});
+			await fulfill(ctx, [{ subquery: QUERY, intent: intent("a") }], signal);
+			await fulfill(ctx, [{ subquery: QUERY }], signal);
+			expect(seen).toEqual([signal, signal]);
+		});
+	});
+
 	it("a completed run has no interrupted flag", async () => {
 		const ctx = build();
 		await fulfill(ctx, [{ subquery: QUERY, intent: intent("sales") }]);

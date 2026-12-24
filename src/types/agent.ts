@@ -7,6 +7,8 @@ export type IntentFallbackContext = {
 	triggeredIntent: TriggeredIntent;
 	thread: ThreadObject;
 	history: ContextMessage[];
+	/** Aborted when the client goes away; a host executor may stop early. */
+	signal?: AbortSignal;
 };
 
 export type OnIntentFallback = (
