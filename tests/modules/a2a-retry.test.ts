@@ -194,6 +194,33 @@ describe("A2AModule retry behaviour", () => {
 		expect(sendSpy).toHaveBeenCalledTimes(2);
 	});
 
+	it("useTool throws for an unknown connector", async () => {
+		const module = buildModule();
+		const unknownTool = {
+			...analysisTool,
+			connectorName: "ghost-agent",
+			toolName: "ghost-agent",
+		} as ConnectorTool;
+
+		await expect(
+			drain(module.useTool(unknownTool, "analyze", THREAD_ID)),
+		).rejects.toThrow('Unknown A2A agent connector "ghost-agent"');
+	});
+
+	it("sendTask throws for an unknown connector", async () => {
+		const module = buildModule();
+
+		await expect(
+			drain(
+				module.sendTask({
+					connectorName: "ghost-agent",
+					message: "analyze",
+					threadId: THREAD_ID,
+				}),
+			),
+		).rejects.toThrow('Unknown A2A agent connector "ghost-agent"');
+	});
+
 	it("useTool closes the agent's stream when the consumer stops", async () => {
 		const module = buildModule();
 		let closed = false;

@@ -320,7 +320,7 @@ export class A2AModule {
 			loggers.a2a.error("Unknown agent connector:", {
 				connectorName: params.connectorName,
 			});
-			return `[Bot Called A2A Tool ${params.connectorName}]\n"Unknown agent connector"`;
+			throw new Error(`Unknown A2A agent connector "${params.connectorName}"`);
 		}
 
 		// No catch: after the retry is exhausted the error propagates, so
@@ -355,8 +355,7 @@ export class A2AModule {
 		const connector = this.a2aConnectors.get(tool.connectorName);
 		if (!connector) {
 			loggers.a2a.error("Unknown agent:", { tool });
-			const toolResult = `[Bot Called A2A Tool ${tool.connectorName}]\n"Unknown agent connector"`;
-			return toolResult;
+			throw new Error(`Unknown A2A agent connector "${tool.connectorName}"`);
 		}
 
 		// Throws once the retry is exhausted, so the tool loop can tell a
