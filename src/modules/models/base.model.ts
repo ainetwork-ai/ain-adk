@@ -1,11 +1,20 @@
 import type { ConnectorTool, FetchResponse } from "@/types/connector.js";
-import type { ThreadObject } from "@/types/memory.js";
+import type { ContextMessage } from "@/types/model-context.js";
 import type { AssembledToolCall, LLMStream } from "@/types/stream.js";
 
 export type ModelFetchOptions = {
 	reasoning?: "none" | "minimal" | "low" | "medium" | "high";
 	verbosity?: "low" | "medium" | "high";
 	toolChoice?: "auto" | "required";
+	/**
+	 * Structured output request; providers that ignore it rely on the prompt.
+	 * Schemas must be strict-mode compatible (every property listed in
+	 * `required`, `additionalProperties: false` on every object), because
+	 * providers may enforce strict JSON-schema output.
+	 */
+	responseSchema?: { name: string; schema: Record<string, unknown> };
+	/** Aborts the request when the client goes away. */
+	signal?: AbortSignal;
 };
 
 /**
@@ -43,16 +52,18 @@ export interface ToolResultMessage {
  */
 export abstract class BaseModel<MessageType, FunctionType> {
 	/**
-	 * Generates an array of messages from thread and current query.
+	 * Generates an array of messages from history and current query.
+	 * Providers only convert format; the history is already projected
+	 * by `toModelHistory`.
 	 *
 	 * @param query - Current user query
-	 * @param thread - Previous conversation history
+	 * @param history - Projected conversation context, in order
 	 * @param systemPrompt - Optional system prompt to set context
 	 * @returns Array of messages formatted for the specific model API
 	 */
 	abstract generateMessages(params: {
 		query: string;
-		thread?: ThreadObject;
+		history?: ContextMessage[];
 		systemPrompt?: string;
 	}): MessageType[];
 

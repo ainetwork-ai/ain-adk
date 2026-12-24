@@ -11,9 +11,9 @@ A TypeScript library for building AI agents with multi-protocol support includin
 
 - **Multi-Protocol Support**: Integrate with MCP servers and A2A agents
 - **Modular Architecture**: Flexible module system for models, memory, MCP, and A2A
-- **Multiple AI Models**: Support for OpenAI and Gemini with easy extensibility
+- **Multiple AI Models**: Support for Azure OpenAI and Gemini (`@ainetwork/adk-provider-model-*`) with easy extensibility
 - **Thread Management**: Built-in memory module for conversation history
-- **Intent System**: Single/multi-intent triggering with intelligent response aggregation
+- **Intent System**: Intent routing (one intent or all relevant intents) fulfilled by a single tool loop
 - **Workflow Management**: Built-in workflow storage and execution with display query support
 - **Document System**: First-class, mutable documents with slot-filling, faceted labels, and AI-generated advice
 - **Dual Build System**: Supports both ESM and CJS formats for maximum compatibility
@@ -30,6 +30,8 @@ npm install @ainetwork/adk
 ```bash
 pnpm add @ainetwork/adk
 ```
+
+> **Beta:** the 0.9 API described in this README is in beta. Install it with `pnpm add @ainetwork/adk@beta` (or pin `0.9.0-beta.0`); plain `@ainetwork/adk` still resolves to the last stable 0.8.x.
 
 ### Requirements
 
@@ -68,6 +70,7 @@ interface AINAgentModules {
   memoryModule: MemoryModule;  // Required - thread/intent/workflow storage
   a2aModule?: A2AModule;       // Optional - agent-to-agent communication
   mcpModule?: MCPModule;       // Optional - MCP server connections
+  authz?: AuthzConfig;         // Optional - route authorization (resolver + routes)
 }
 ```
 
@@ -90,18 +93,20 @@ for await (const event of agent.query(
 ```
 
 `query()` initializes the agent once and uses the same intent triggering,
-fulfillment, aggregation, and memory services as `/query/stream`. The host is
+fulfillment, and memory services as `/query/stream`. The host is
 responsible for authenticating the principal and authorizing the thread before
 calling this API. `onIntentFulfill` optionally binds matched intents to a host's
 controlled execution stream; returning `undefined` preserves built-in
 fulfillment. `onIntentFallback` continues to handle unmatched queries. These
 hooks do not replace the ADK query or memory lifecycle.
 
-The library supports flexible intent triggering modes:
+A router picks the set of relevant intents and one tool loop fulfills them all:
 
-- **Multi-Intent Mode (Default)**: Decomposes complex queries into multiple subqueries and maps each to an intent
-- **Single-Intent Mode**: Identifies a single intent without query decomposition (set `DISABLE_MULTI_INTENTS=true`)
-- **Intelligent Aggregation**: LLM-based aggregation determines if multiple intent responses need unification
+- **Multi-Intent Mode (Default)**: all relevant intents are kept and handled together
+- **Single-Intent Mode**: at most one intent (`DISABLE_MULTI_INTENTS=true|1`, or the `AINAgent` constructor option `intentMode: "single"` — third argument, `new AINAgent(manifest, modules, { intentMode })`; the option takes precedence over the environment variable)
+- **Executor intents**: an intent answered by an `onIntentFulfill` stream or a mapped workflow is the whole response when it is the only match. With several matches, executors run first, one after another in matched order, and their text is passed to the tool loop. A mapped workflow that fails before its first event falls back to the tool loop
+- **One tool loop**: tool calls of a model turn run concurrently; A2A agents are asked with a model-written request; no separate aggregation step. Limits: up to `MAX_A2A_CALLS_PER_AGENT` (3) calls per agent per request, identical repeated requests are rejected, failed calls can be retried up to `MAX_A2A_FAILURES_PER_AGENT` (2), and after `MAX_TOOL_ITERATIONS` (15) one final call without tools produces the answer
+- **Cancellation**: pass an `AbortSignal` to `agent.query(..., signal)`; interrupted answers with text are saved with `metadata.interrupted: true`
 - **Streaming Support**: Real-time response streaming with `thinking_process` events for progress visibility
 
 ### Workflow System
@@ -144,9 +149,7 @@ src/
 │   ├── options.ts       # Options registry (onIntentFallback, etc.)
 │   └── manifest.ts      # Agent manifest
 ├── container/           # DI Container
-│   ├── index.ts         # Main container with convenience methods
-│   ├── services.ts      # Service factory (QueryService, ThreadService, etc.)
-│   └── controllers.ts   # Controller factory (QueryController, etc.)
+│   └── index.ts         # DI container: builds service and controller singletons
 ```
 
 Benefits:
@@ -175,7 +178,7 @@ Benefits:
 
 - **Unified Tool Interface**: Protocol-agnostic `ConnectorTool` and `IAgentConnector` interfaces
 - **Streaming Support**: Dual implementation for streaming and non-streaming queries
-- **Intent System**: Single/multi-intent triggering with intelligent response aggregation
+- **Intent System**: Intent routing (one intent or all relevant intents) fulfilled by a single tool loop
 - **Workflow Management**: Built-in workflow storage and execution with display query support
 - **Document System**: Mutable documents with on-demand slot-filling, faceted labels, and cached AI advice
 - **Service Layer**: Clean separation with controllers and services
@@ -210,24 +213,62 @@ pnpm clean          # Remove build artifacts
 pnpm release        # release-it
 ```
 
+### Releasing a beta
+
+Prerelease versions are published under the npm dist-tag `beta`; the `latest` tag is not touched, so `npm install @ainetwork/adk` keeps resolving to the last stable version.
+
+```bash
+pnpm release:beta:first   # publishes the version already in package.json (0.9.0-beta.0) as is
+pnpm release:beta         # bumps to the next beta (0.9.0-beta.1, -beta.2, ...) and publishes it
+```
+
+Both run release-it, so they build, publish to npm, commit, tag `<version>` (e.g. `0.9.0-beta.0`, like the existing `0.8.10` tags) and push. `main` carries the next version, so betas are cut from `main`; the previous stable line is maintained on the `0.8.x` branch. Run them on `main` (with `origin/main` as its upstream) and a clean working tree, logged in to npm (`npm whoami`): npm publishes before the push, so a push that git refuses leaves a published version with an unpushed tag. `pnpm release:beta --release-version` prints the version that would be published. `--dry-run` shows every step, but for `release:beta` it still rewrites the version in `package.json` (`git checkout package.json` afterwards).
+
+Consumers install a beta with `pnpm add @ainetwork/adk@beta` (whatever `beta` points to now) or pin an exact version, e.g. `"@ainetwork/adk": "0.9.0-beta.0"`. A range like `^0.9.0` does not match prereleases; `^0.9.0-beta.0` matches the betas and the later 0.9.x releases.
+
+To promote, release the final version from `main`: `pnpm release 0.9.0` publishes `0.9.0` under `latest`. Until then, patches to the stable line are released from `0.8.x` with `pnpm release` (they publish under `latest`); once 0.9.0 is out, a later 0.8 patch must be published with `--npm.tag=<another tag>` so it does not take `latest` back. The `beta` tag keeps pointing at the last beta until the next beta is published (`npm dist-tag rm @ainetwork/adk beta` removes it).
+
+## Migrating to 0.9.0 (beta)
+
+The query pipeline was restructured. Breaking changes:
+
+- `BaseModel.generateMessages({ query, thread, systemPrompt })` is now `generateMessages({ query, history?, systemPrompt? })`: it takes `history` instead of `thread`. `history` is the projected model context (`ContextMessage[]` = `{ role, text }`, from `toModelHistory(thread, turn?)`; import them from `@ainetwork/adk/types/model-context` and `@ainetwork/adk/utils/model-context`). Code in `onIntentFulfill` / `onIntentFallback` hooks that called `generateMessages({ query, thread })` must pass the `history` from the hook context instead.
+- `IntentTriggerResult.needsAggregation` is removed; the result is `{ intents }`.
+- `FulfillmentResult` is removed.
+- `IAgentMemory.getAggregatePrompt` is removed (there is no aggregation step).
+- `A2AModule.getMessagePayload` takes the connector name as a required third parameter.
+- Hooks receive `history` and an optional `signal` (the request's `AbortSignal`) in their context; a hook executor may stop early when it fires. Existing hooks need no change. In multi mode, matched executors run one after another and each `onIntentFulfill` call happens right before its executor runs, so its `history` ends with the text of the executors that ran before it. Those results are available only through `history`, not `thread.messages`.
+- A cancelled A2A-server task now saves its partial text with `interrupted: true`.
+- `DISABLE_MULTI_INTENTS` / `intentMode` still exist; they now mean "at most one intent" versus "all relevant intents". `intentMode` is an `AINAgent` constructor option (`new AINAgent(manifest, modules, { intentMode })`) and takes precedence over `DISABLE_MULTI_INTENTS`.
+- `TriggeredIntent.subquery` is kept (and still stored in the user message's `metadata.intents`) but is now always the full user query; there is no decomposition.
+- Custom router instructions (`IAgentMemory.getSingleTriggerPrompt` / `getMultiTriggerPrompt`) replace only the instruction block; the ADK always appends the output format and requests the output schema. Rewrite custom instructions that ask for subqueries, `needsAggregation`, or decomposition. The router reads only `{ "intents": [{ "intentName": string, "actionPlan": string }], "actionPlan": string }` — `intents` must be an array; each item needs an `intentName` that names a registered intent; the top-level `actionPlan` is used only when no intent matched (the structured-output schema requires it, the parser does not). Output in the old shape (subqueries, `needsAggregation`, a flat single-intent object) is treated as "no intent matched".
+- `@ainetwork/adk/utils/attached-documents`: `injectAttachedDocuments` is replaced by `renderAttachedDocuments(memoryModule, thread, documentIds?, filterText?)`, which returns the rendered documents as one string (or `undefined` when there is nothing to attach) and no longer pushes a message onto `thread.messages`. The caller adds the text itself: the pipeline puts it in the turn context (`{ attachedDocuments, priorResults: [] }`), and `toModelHistory(thread, turn)` appends it as a trailing `USER` entry after the stored history. Code that called `injectAttachedDocuments(...)` and then read `thread.messages` should call `renderAttachedDocuments(...)` and append the returned text to its own model input (for example `toModelHistory(thread, { attachedDocuments: text, priorResults: [] })`). Never store it on the thread.
+- A routing error on a new thread no longer leaves an empty thread behind: every new thread (including a workflow thread created with its own `title`) is created after routing succeeds.
+- An abort during routing (the client disconnects, or the `signal` passed to `AINAgent.query` fires) leaves nothing stored: no thread is created, no user message is saved, no further events are sent, and no error is thrown. The router and title model calls receive the signal. Fulfillment also checks the signal before each executor and before the tool loop.
+- A2A sub-agents receive a `request` written by the model instead of the user's query verbatim (the user's query is the fallback when the model writes none), and may be asked up to 3 times per agent per turn. A failed call is reported to the model as an error result and may be asked again; it counts toward neither the duplicate guard nor the limit. After `MAX_A2A_FAILURES_PER_AGENT` (2) failures of one agent in a request, further calls to that agent are not executed and the model gets an error result telling it to stop calling it.
+- `A2AModule.useTool` now throws once its retry is exhausted (like `sendTask`) instead of returning the error as text. `useTool` and `sendTask` also throw for an unknown connector.
+- Tool calls issued in the same model turn run concurrently (calls to the same A2A agent still run one after another). MCP servers and tools with side effects must tolerate concurrent calls.
+- An answer cut off by cancellation (client disconnect, abort, error mid-stream) is saved with the new stored key `metadata.interrupted: true`.
+- In single mode the matched intent's prompt is now wrapped in an `<intent name="…">…</intent>` section at the end of the system prompt (after the agent prompt), the same format multi mode uses for each intent.
+- `/query/stream` now actually stops work when the client disconnects: the abort signal reaches the in-flight model request and workflows, and no further model or tool calls start.
+- Behaviour fix: thinking messages are now stored for every turn of `/query/stream`, not only the first turn of a new thread. `streamEventsToSSE` takes an optional `threadId` for a stream whose thread is already known; a `thread_id` event still replaces it.
+
 ## Logging System
 
 The library uses Winston for structured logging with service-specific loggers:
 
 ```typescript
-import { getLogger } from '@ainetwork/adk/utils/logger';
+import { loggers } from '@ainetwork/adk/utils/logger';
 
-// Get service-specific loggers
-const agentLogger = getLogger('agent');
-const mcpLogger = getLogger('mcp');
-const a2aLogger = getLogger('a2a');
-const modelLogger = getLogger('model');
+// Predefined service-specific loggers
+loggers.agent.info('AINAgent started');
+loggers.mcp.debug('Connected to MCP server');
+loggers.a2a.warn('A2A connection timeout');
+loggers.model.error('Model API error');
 
-// Usage examples
-agentLogger.info('AINAgent started');
-mcpLogger.debug('Connected to MCP server');
-a2aLogger.warn('A2A connection timeout');
-modelLogger.error('Model API error');
+// Or create your own (the argument is the service name shown in each log line)
+// import { getLogger } from '@ainetwork/adk/utils/logger';
+// const myLogger = getLogger('MyService');
 ```
 
 ### Available Loggers
@@ -238,6 +279,8 @@ modelLogger.error('Model API error');
 - `a2a`: Agent-to-agent communication (A2AModule)
 - `model`: AI model interactions (Model)
 - `server`: A2A server operations (A2AServer)
+- `fol`: First-order-logic operations (FOL)
+- `http`: HTTP request handling (HTTP)
 
 ### Log Levels
 - `error`: Error conditions
@@ -252,6 +295,9 @@ modelLogger.error('Model API error');
 - `POST /query` - Process queries (non-streaming)
   - Request: `{ message: string, threadId?: string, type?: string, workflowId?: string, title?: string, displayMessage?: string }`
   - Response: `{ content: string, threadId: string }`
+- `POST /intent/trigger` - Run the intent router only (no thread or message is stored)
+  - Request: `{ query: string, threadId: string }`
+  - Response: `{ intents: [...] }`
 - `POST /query/stream` - Process queries with streaming (SSE)
   - Request: `{ message: string, threadId?: string, type?: string, workflowId?: string, title?: string, displayMessage?: string }`
   - Response: Server-Sent Events stream with event types:

@@ -1,8 +1,7 @@
 import type { MemoryModule } from "@/modules";
-import { MessageRole, type ThreadObject } from "@/types/memory";
+import type { ThreadObject } from "@/types/memory";
 import { renderDocument } from "@/utils/document-render";
 import { loggers } from "@/utils/logger";
-import { createTextMessage } from "@/utils/thread-messages";
 
 const ATTACHED_DOCUMENTS_FOOTER = `---
 위 첨부 문서는 사용자가 이 대화에 참조용으로 첨부한 것이다. 문서의 서술 내용에 대한 질문에는 이 내용을 근거로 답하라. 단, 최신 수치·집계·조회가 필요한 질문에는 문서의 숫자를 그대로 답하지 말고 사용 가능한 도구를 사용하라.`;
@@ -41,13 +40,11 @@ export function collectAttachedDocumentIds(
 }
 
 /**
- * Resolves the attached documents to fresh rendered text and pushes ONE
- * in-memory USER message onto `thread.messages` so fulfillment sees the
- * bodies. Never persisted — intent triggering (which runs before this) and
- * stored history keep only the short display text.
- *
- * Isolation point: if the injection strategy changes (system-prompt
- * grounding, provider-native document parts), only this function changes.
+ * Resolves the attached documents to fresh rendered text for the current
+ * turn's context. Returns `undefined` when there are no ids or document
+ * memory is not configured. Never touches `thread.messages` and is never
+ * persisted — intent triggering and stored history keep only the short
+ * display text.
  *
  * Authorization: resolution is deliberately read-open — ids are resolved via
  * `getDocument` without a per-user ownership check, matching the deployment's
@@ -55,14 +52,14 @@ export function collectAttachedDocumentIds(
  * a supported flow). Deployments that need owner-only attachment must enforce
  * authorization before passing ids into the query pipeline.
  */
-export async function injectAttachedDocuments(
+export async function renderAttachedDocuments(
 	memoryModule: MemoryModule,
 	thread: ThreadObject,
 	requestDocumentIds?: string[],
 	filterText?: (text: string) => Promise<string>,
-): Promise<void> {
+): Promise<string | undefined> {
 	const documentIds = collectAttachedDocumentIds(thread, requestDocumentIds);
-	if (documentIds.length === 0) return;
+	if (documentIds.length === 0) return undefined;
 
 	const documentMemory = memoryModule.getDocumentMemory();
 	if (!documentMemory) {
@@ -70,7 +67,7 @@ export async function injectAttachedDocuments(
 			"Attached documents requested but document memory is not configured",
 			{ documentIds },
 		);
-		return;
+		return undefined;
 	}
 
 	const sections: string[] = [];
@@ -105,7 +102,5 @@ export async function injectAttachedDocuments(
 	}
 	sections.push(ATTACHED_DOCUMENTS_FOOTER);
 
-	thread.messages.push(
-		createTextMessage(MessageRole.USER, sections.join("\n\n")),
-	);
+	return sections.join("\n\n");
 }

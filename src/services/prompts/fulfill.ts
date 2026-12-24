@@ -1,7 +1,10 @@
 import type { MemoryModule } from "@/modules";
 import type { Intent } from "@/types/memory";
 
-async function fulfillPrompt(memoryModule: MemoryModule, intent?: Intent) {
+async function fulfillPrompt(
+	memoryModule: MemoryModule,
+	intents: Intent[] = [],
+): Promise<string> {
 	const agentMemory = memoryModule.getAgentMemory();
 	const agentPrompt = agentMemory ? await agentMemory.getAgentPrompt() : "";
 
@@ -15,6 +18,7 @@ CRITICAL RULES:
 3. Call tools repeatedly until you have collected ALL necessary information to fully address the request.
 4. Only write your final response AFTER you have gathered sufficient data through tool calls.
 5. Do NOT give up unless you are certain the request cannot be fulfilled with the available tools.
+6. If a tool call needs the result of another tool call, do NOT issue them in the same turn; wait for the first result.
 
 It's YOUR RESPONSIBILITY to make sure you have done all you can to collect necessary context.
 If you are not sure about content or context, use your tools to read data and gather the relevant information: do NOT guess or make up an answer.
@@ -45,7 +49,12 @@ Refer to the usage instructions below for each <tool_type>.
 
 ${agentPrompt}
 
-${intent?.prompt || ""}
+${intents
+	.map(
+		(intent) =>
+			`<intent name="${intent.name}">\n${intent.prompt ?? ""}\n</intent>`,
+	)
+	.join("\n\n")}
 	`.trim();
 }
 

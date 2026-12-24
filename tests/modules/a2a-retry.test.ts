@@ -57,6 +57,13 @@ const buildModule = () => {
 	return module;
 };
 
+const analysisTool = {
+	connectorName: "analysis-agent",
+	toolName: "analysis-agent",
+	protocol: CONNECTOR_PROTOCOL_TYPE.A2A,
+	description: "",
+} as ConnectorTool;
+
 describe("A2AModule retry behaviour", () => {
 	let errorSpy: jest.SpyInstance;
 
@@ -155,7 +162,7 @@ describe("A2AModule retry behaviour", () => {
 	it("drops the stale A2A task mapping before retrying", async () => {
 		const module = buildModule();
 		// biome-ignore lint/suspicious/noExplicitAny: private state
-		(module as any).a2aTasks.set(THREAD_ID, "broken-task");
+		(module as any).a2aTasks.set(`analysis-agent|${THREAD_ID}`, "broken-task");
 		// biome-ignore lint/suspicious/noExplicitAny: private method
 		jest.spyOn(module as any, "sendMessageToConnector")
 			.mockImplementation(failingBeforeYield);
@@ -169,30 +176,74 @@ describe("A2AModule retry behaviour", () => {
 		).catch(() => {});
 
 		// biome-ignore lint/suspicious/noExplicitAny: private state
-		expect((module as any).a2aTasks.has(THREAD_ID)).toBe(false);
+		expect((module as any).a2aTasks.has(`analysis-agent|${THREAD_ID}`)).toBe(
+			false,
+		);
 	});
 
-	it("useTool retries but returns a marked error string with the real message", async () => {
+	it("useTool retries, then throws the real error so the tool loop can mark it", async () => {
 		const module = buildModule();
-		const tool: ConnectorTool = {
-			connectorName: "analysis-agent",
-			toolName: "analysis-agent",
-			protocol: CONNECTOR_PROTOCOL_TYPE.A2A,
-			description: "",
-			// biome-ignore lint/suspicious/noExplicitAny: minimal tool stub
-		} as any;
 		const sendSpy = jest
 			// biome-ignore lint/suspicious/noExplicitAny: private method
 			.spyOn(module as any, "sendMessageToConnector")
 			.mockImplementation(failingBeforeYield);
 
-		const { result } = await drain(
-			module.useTool(tool, "analyze", THREAD_ID),
+		await expect(
+			drain(module.useTool(analysisTool, "analyze", THREAD_ID)),
+		).rejects.toThrow("boom: stream idle timeout");
+		expect(sendSpy).toHaveBeenCalledTimes(2);
+	});
+
+	it("useTool throws for an unknown connector", async () => {
+		const module = buildModule();
+		const unknownTool = {
+			...analysisTool,
+			connectorName: "ghost-agent",
+			toolName: "ghost-agent",
+		} as ConnectorTool;
+
+		await expect(
+			drain(module.useTool(unknownTool, "analyze", THREAD_ID)),
+		).rejects.toThrow('Unknown A2A agent connector "ghost-agent"');
+	});
+
+	it("sendTask throws for an unknown connector", async () => {
+		const module = buildModule();
+
+		await expect(
+			drain(
+				module.sendTask({
+					connectorName: "ghost-agent",
+					message: "analyze",
+					threadId: THREAD_ID,
+				}),
+			),
+		).rejects.toThrow('Unknown A2A agent connector "ghost-agent"');
+	});
+
+	it("useTool closes the agent's stream when the consumer stops", async () => {
+		const module = buildModule();
+		let closed = false;
+		// biome-ignore lint/suspicious/noExplicitAny: private method
+		jest.spyOn(module as any, "sendMessageToConnector").mockImplementation(
+			async function* () {
+				try {
+					yield thinkingEvent;
+					yield thinkingEvent;
+					return "never";
+				} finally {
+					closed = true;
+				}
+			},
 		);
 
-		expect(sendSpy).toHaveBeenCalledTimes(2);
-		expect(result).toContain("[Bot Called A2A Tool analysis-agent]");
-		expect(result).toContain("boom: stream idle timeout");
-		expect(result).not.toContain("{}");
+		for await (const _event of module.useTool(
+			analysisTool,
+			"analyze",
+			THREAD_ID,
+		)) {
+			break;
+		}
+		expect(closed).toBe(true);
 	});
 });

@@ -12,8 +12,9 @@ import {
 	type ThreadObject,
 	ThreadType,
 } from "@/types/memory.js";
+import type { TurnContext } from "@/types/model-context";
 import type { StreamEvent } from "@/types/stream";
-import { injectAttachedDocuments } from "@/utils/attached-documents.js";
+import { renderAttachedDocuments } from "@/utils/attached-documents.js";
 import { loggers } from "@/utils/logger.js";
 import { updateRequestContext } from "@/utils/request-context.js";
 import { persistTextMessage } from "@/utils/thread-messages.js";
@@ -71,6 +72,7 @@ export class QueryService {
 	public async generateTitle(
 		query: string,
 		options?: ModelFetchOptions,
+		signal?: AbortSignal,
 	): Promise<string> {
 		const DEFAULT_TITLE = "New Chat";
 		try {
@@ -80,12 +82,14 @@ export class QueryService {
 				query,
 				systemPrompt: await generateTitlePrompt(this.memoryModule),
 			});
-			const response = await modelInstance.fetch(
-				messages,
-				options ?? modelOptions,
-			);
+			const response = await modelInstance.fetch(messages, {
+				...(options ?? modelOptions),
+				signal,
+			});
 			return response.content || DEFAULT_TITLE;
 		} catch (error) {
+			// An abort (the client left) is not a title failure.
+			if (signal?.aborted) return DEFAULT_TITLE;
 			loggers.intent.error("Error generating title", {
 				error,
 				query,
@@ -123,6 +127,9 @@ export class QueryService {
 	 * @param threadMetadata.userId - The user's unique identifier
 	 * @param threadMetadata.threadId - Optional thread identifier
 	 * @param query - The user's input query
+	 * @param isA2A - Called from the A2A server (an unknown threadId creates the thread)
+	 * @param signal - Aborts the request when the client goes away; an abort
+	 *   before fulfillment starts ends quietly with nothing stored
 	 * @returns AsyncGenerator yielding StreamEvent objects for SSE
 	 */
 	public async *handleQuery(
@@ -140,6 +147,7 @@ export class QueryService {
 			documentIds?: string[];
 		},
 		isA2A?: boolean,
+		signal?: AbortSignal,
 	): AsyncGenerator<StreamEvent> {
 		const {
 			type,
@@ -186,11 +194,34 @@ export class QueryService {
 		threadId ??= randomUUID();
 		// From here on every log line in this request carries the threadId.
 		updateRequestContext({ threadId });
+		let triggerResult:
+			| Awaited<ReturnType<IntentTriggerService["intentTriggering"]>>
+			| undefined;
+		// Routing (and title) may be cut short by the client leaving: end
+		// quietly before anything is stored. Other errors propagate.
+		const untilAbort = async <T>(work: Promise<T>): Promise<T | undefined> => {
+			try {
+				const result = await work;
+				return signal?.aborted ? undefined : result;
+			} catch (error) {
+				if (signal?.aborted) return undefined;
+				throw error;
+			}
+		};
 		if (!thread) {
-			const title =
-				type === ThreadType.WORKFLOW && inputTitle
-					? inputTitle
-					: await this.generateTitle(query, options);
+			// A new thread has no history, so routing need not wait for it, and
+			// routes before the thread exists so an abort leaves nothing behind.
+			const started = await untilAbort(
+				Promise.all([
+					type === ThreadType.WORKFLOW && inputTitle
+						? inputTitle
+						: this.generateTitle(query, options, signal),
+					this.intentTriggerService.intentTriggering(query, undefined, signal),
+				]),
+			);
+			if (!started) return;
+			const [title, routed] = started;
+			triggerResult = routed;
 			const metadata: ThreadMetadata = (await threadMemory?.createThread(
 				type,
 				userId,
@@ -206,16 +237,13 @@ export class QueryService {
 			};
 		}
 
-		// 2. intent triggering
-		const triggerResult = await this.intentTriggerService.intentTriggering(
-			query,
-			thread,
+		// 2. intent triggering (already done above for a new thread)
+		triggerResult ??= await untilAbort(
+			this.intentTriggerService.intentTriggering(query, thread, signal),
 		);
-		const { intents: triggeredIntents, needsAggregation } = triggerResult;
-		loggers.intent.debug("Triggered intents", {
-			triggeredIntents,
-			needsAggregation,
-		});
+		if (!triggerResult) return;
+		const { intents: triggeredIntents } = triggerResult;
+		loggers.intent.debug("Triggered intents", { triggeredIntents });
 
 		// only add for storage, not for inference
 		// use displayQuery for better UX in enterprise application
@@ -236,27 +264,31 @@ export class QueryService {
 			},
 		);
 
-		// Attached documents: resolve fresh content and expose it to fulfillment
-		// only. Injected in-memory (never persisted); triggering above ran on the
-		// short query so the body is immune to subquery rewriting.
+		// Attached documents: resolve fresh content into this turn's context for
+		// fulfillment only (never on the thread, never persisted); triggering
+		// above ran on the short query so the body is immune to subquery rewriting.
 		const piiService = this.piiService;
 		const maskFilter =
 			piiService && piiService.getMode() === PIIFilterMode.MASK
 				? (text: string) => piiService.filterText(text)
 				: undefined;
-		await injectAttachedDocuments(
-			this.memoryModule,
-			thread,
-			documentIds,
-			maskFilter,
-		);
+		const turn: TurnContext = {
+			attachedDocuments: await renderAttachedDocuments(
+				this.memoryModule,
+				thread,
+				documentIds,
+				maskFilter,
+			),
+			priorResults: [],
+		};
 
-		// 3. intent fulfillment (with rewrite step)
+		// 3. intent fulfillment
 		const stream = this.intentFulfillService.intentFulfill(
 			triggeredIntents,
 			thread,
 			query,
-			needsAggregation,
+			turn,
+			signal,
 		);
 
 		for await (const event of stream) {
