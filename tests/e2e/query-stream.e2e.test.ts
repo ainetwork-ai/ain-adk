@@ -487,6 +487,26 @@ describe("POST /query/stream end to end", () => {
 			threadIdOf(events),
 		);
 		expect(answer(events)).toBe("지난주 점유율은 80%입니다.");
+		// The sub-agent's answer is a tool result: not stored on the thread.
+		expect(saved(h.memory, threadIdOf(events))).toEqual([
+			{ role: MessageRole.USER, text: "객실 어땠어?", metadata: { intents: [] } },
+			{
+				role: MessageRole.MODEL,
+				text: "[TestAgent] A2A 실행: room-agent",
+				metadata: {
+					isThinking: true,
+					thinkData: {
+						title: "[TestAgent] A2A 실행: room-agent",
+						description: "",
+					},
+				},
+			},
+			{
+				role: MessageRole.MODEL,
+				text: "지난주 점유율은 80%입니다.",
+				metadata: undefined,
+			},
+		]);
 	});
 
 	it("5. a follow-up on the same thread sees the first turn, without thinking messages", async () => {
@@ -588,6 +608,8 @@ describe("POST /query/stream end to end", () => {
 		const threadId = threadIdOf(events);
 		await waitFor(() => nonThinking(h.memory, threadId).length === 2);
 
+		expect(types(events)).toEqual(["thread_id", "text_chunk"]);
+		expect(events[1].data).toEqual({ delta: "부분 답변" });
 		expect(modelSawAbort).toBe(true);
 		expect(nonThinking(h.memory, threadId)[1]).toEqual({
 			role: MessageRole.MODEL,
