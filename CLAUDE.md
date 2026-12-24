@@ -68,13 +68,8 @@ pnpm release      # release-it
    - `manifest.ts`: Agent manifest storage
 
 4. **DI Container** (`src/container/`)
-   - `index.ts`: Main Container class with convenience methods
-   - `services.ts`: ServiceContainer for service singletons
-     - ThreadService, IntentTriggerService, IntentFulfillService, ToolCallingService
-     - QueryService, A2AService
-   - `controllers.ts`: ControllerContainer for controller singletons
-     - QueryController, IntentController
-     - ModelApiController, AgentApiController, ThreadApiController, IntentApiController, WorkflowApiController
+   - `index.ts`: The `Container` class, which builds the service and controller singletons on demand and exposes `container.getXxxController()` accessors
+   - Builds singleton services (ThreadService, IntentTriggerService, IntentFulfillService, ToolCallingService, QueryService, A2AService, ...) and controllers (QueryController, IntentController, and the `api/` controllers: Model, Agent, Thread, Intent, Document, WorkflowTemplate, UserWorkflow)
 
 5. **Service Layer** (`src/services/`)
    - `query.service.ts`: Query processing with intent detection and fulfillment
@@ -91,7 +86,7 @@ pnpm release      # release-it
    - `api/model.api.controller.ts`: Model management API
    - `api/agent.api.controller.ts`: Agent management API
    - `api/intent.api.controller.ts`: Intent management API
-   - `api/workflow.api.controller.ts`: Workflow management API
+   - `api/workflow-template.api.controller.ts`, `api/user-workflow.api.controller.ts`: Workflow template and user workflow APIs
 
 7. **Tool Abstraction**
    - `ConnectorTool` type for protocol-agnostic tool representation
@@ -116,7 +111,7 @@ pnpm release      # release-it
 3. **Tool Execution**: Tools are executed through a unified interface regardless of source (MCP/A2A)
 4. **Streaming Support**: Dual implementation pattern for query processing (streaming and non-streaming)
 5. **Logging**: Service-specific loggers with structured logging
-   - Available loggers: `agent`, `intent`, `intentStream`, `mcp`, `a2a`, `model`, `server`, `fol`
+   - Available loggers: `agent`, `intent`, `intentStream`, `mcp`, `a2a`, `model`, `server`, `fol`, `http`
 6. **Error Handling**:
    - Global error middleware for uncaught errors
    - Custom `AinHttpError` for HTTP-specific errors
@@ -171,10 +166,10 @@ A router picks the set of relevant intents and one tool loop handles them all. T
 
 - `IntentTriggerService` asks the model (structured output) which intents are relevant and returns `{ intents }`. Malformed output falls back to no intent with a warning.
 - Mode: `DISABLE_MULTI_INTENTS=true|1` or `intentMode: "single"` keeps at most one intent; the default (`"multi"`) keeps all relevant intents.
-- `IntentFulfillService` runs ONE tool loop for all matched prompt intents. "Executor" intents (a stream from `onIntentFulfill`, or a mapped workflow) are either the response (exactly one matched intent) or run first, one after another, with their text fed to the loop as prior results.
-- `ToolCallingService.run`: tool calls of one model turn run concurrently (A2A calls to the same agent are queued); A2A tools take a model-written `request` argument; the same agent can be asked up to `MAX_A2A_CALLS_PER_AGENT` (3) times and an identical repeated request is rejected; after `MAX_TOOL_ITERATIONS` (15) one final no-tools model call produces the answer.
+- `IntentFulfillService` runs ONE tool loop for all matched prompt intents. "Executor" intents (a stream from `onIntentFulfill`, or a mapped workflow) are either the response (exactly one matched intent) or run first, one after another, with their text fed to the loop as prior results. A mapped workflow that fails before its first event is answered by the tool loop.
+- `ToolCallingService.run`: tool calls of one model turn run concurrently (A2A calls to the same agent are queued); A2A tools take a model-written `request` argument; the same agent can be asked up to `MAX_A2A_CALLS_PER_AGENT` (3) times and an identical repeated request is rejected; a failed A2A call is returned as an error result and may be retried (it counts toward neither the duplicate guard nor the call limit), and after `MAX_A2A_FAILURES_PER_AGENT` (2) failures of one agent further calls to it are rejected; after `MAX_TOOL_ITERATIONS` (15) one final no-tools model call produces the answer.
 - `toModelHistory(thread, turn?)` (`src/utils/model-context.ts`) is the only projection from a stored thread to model context (`{ role, text }`); thinking messages are excluded and turn-scoped context (attached documents, prior executor results) never touches `thread.messages`.
-- Cancellation: `handleQuery(..., isA2A?, signal?)` / `AINAgent.query(..., signal?)`; interrupted answers with text are saved with `metadata.interrupted: true`.
+- Cancellation: `handleQuery(..., isA2A?, signal?)` / `AINAgent.query(..., signal?)`; interrupted answers with text are saved with `metadata.interrupted: true`. An abort during routing stores nothing; `/query/stream` aborts when the response closes before it ended (`src/utils/sse-stream.ts`); hooks receive an optional `signal`.
 
 ### Workflow System
 
@@ -186,12 +181,9 @@ The library provides built-in workflow management:
   - `getWorkflow(id)`: Retrieve workflow by ID
   - `listWorkflows(userId?)`: List workflows (optionally filtered by userId)
   - `deleteWorkflow(id)`: Delete workflow
-- **Workflow API**: RESTful endpoints via `WorkflowApiController`
-  - `GET /api/workflows`: List workflows
-  - `GET /api/workflows/:id`: Get workflow details
-  - `POST /api/workflows`: Create new workflow
-  - `POST /api/workflows/update/:id`: Update workflow
-  - `POST /api/workflows/delete/:id`: Delete workflow
+- **Workflow API**: RESTful endpoints via `WorkflowTemplateApiController` and `UserWorkflowApiController`
+  - Workflow templates: `GET /api/workflow-template`, `GET /api/workflow-template/:id`, `POST /api/workflow-template`, `POST /api/workflow-template/update/:id`, `POST /api/workflow-template/delete/:id`
+  - User workflows: `GET /api/user-workflow`, `GET /api/user-workflow/:id`, `POST /api/user-workflow`, `POST /api/user-workflow/:id/execute`, `POST /api/user-workflow/update/:id`, `POST /api/user-workflow/delete/:id`
 - **Display Query Support**: Queries can include optional `displayQuery` parameter for workflow visualization
 
 ### Build Considerations
