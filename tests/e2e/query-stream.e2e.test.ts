@@ -491,11 +491,12 @@ describe("POST /query/stream end to end", () => {
 
 	it("5. a follow-up on the same thread sees the first turn, without thinking messages", async () => {
 		const h = await startAgent({ intents: [intent("sales")] });
-		h.model.routes.push(routed("sales"), routed("sales"));
+		h.model.routes.push(routed("sales"), routed("sales"), routed("sales"));
 		h.model.streams.push(
 			[toolCall("call_1", "db-query", { day: "yesterday" })],
 			[text("어제 매출은 100입니다.")],
 			[text("그제보다 10 늘었습니다.")],
+			[text("지난주보다 5 늘었습니다.")],
 		);
 
 		const first = await query(h.url, { message: "어제 매출은?" });
@@ -520,6 +521,29 @@ describe("POST /query/stream end to end", () => {
 			"그제와 비교하면?",
 			"그제보다 10 늘었습니다.",
 		]);
+		// The follow-up turn's thinking is stored too (no thread_id event there).
+		const thinkingTexts = () =>
+			saved(h.memory, threadId)
+				.filter((m) => m.metadata?.isThinking === true)
+				.map((m) => [m.role, m.text]);
+		expect(thinkingTexts()).toEqual([
+			[MessageRole.MODEL, "[TestAgent] sales"],
+			[MessageRole.MODEL, "[TestAgent] MCP 실행: db-query"],
+			[MessageRole.MODEL, "[TestAgent] sales"],
+		]);
+
+		// A third turn's model input still carries no stored thinking message.
+		await query(h.url, { message: "지난주와 비교하면?", threadId });
+		const third = h.model.streamInputs[3];
+		expect(third.slice(1)).toEqual([
+			{ role: MessageRole.USER, text: "어제 매출은?" },
+			{ role: MessageRole.MODEL, text: "어제 매출은 100입니다." },
+			{ role: MessageRole.USER, text: "그제와 비교하면?" },
+			{ role: MessageRole.MODEL, text: "그제보다 10 늘었습니다." },
+			{ role: MessageRole.USER, text: "지난주와 비교하면?" },
+		]);
+		expect(JSON.stringify(third)).not.toContain("[TestAgent] sales");
+		expect(thinkingTexts()).toHaveLength(4);
 	});
 
 	it("6. single mode with a router answer naming two intents → only the first is used", async () => {

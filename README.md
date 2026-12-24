@@ -248,6 +248,7 @@ The query pipeline was restructured. Breaking changes:
 - An answer cut off by cancellation (client disconnect, abort, error mid-stream) is saved with the new stored key `metadata.interrupted: true`.
 - In single mode the matched intent's prompt is now wrapped in an `<intent name="…">…</intent>` section at the end of the system prompt (after the agent prompt), the same format multi mode uses for each intent.
 - `/query/stream` now actually stops work when the client disconnects: the abort signal reaches the in-flight model request and workflows, and no further model or tool calls start.
+- Behaviour fix: thinking messages are now stored for every turn of `/query/stream`, not only the first turn of a new thread. `streamEventsToSSE` takes an optional `threadId` for a stream whose thread is already known; a `thread_id` event still replaces it.
 
 ## Logging System
 

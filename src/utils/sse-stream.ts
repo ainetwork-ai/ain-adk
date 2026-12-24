@@ -6,6 +6,11 @@ export type SSEStreamOptions = {
 	logLabel: string;
 	userId: string;
 	logContext?: Record<string, unknown>;
+	/**
+	 * Thread the stream belongs to when it is already known (a follow-up turn
+	 * gets no `thread_id` event). A `thread_id` event replaces it.
+	 */
+	threadId?: string;
 	onThreadId?: (threadId: string) => void;
 	onThinkingProcess?: (
 		threadId: string,
@@ -38,7 +43,7 @@ export async function streamEventsToSSE(
 	}, 10000); // 10초마다 keepalive 전송
 
 	const abortController = new AbortController();
-	let currentThreadId: string | undefined;
+	let currentThreadId = options.threadId;
 	// `req` "close" fires once the request body is consumed, not on
 	// disconnect; `res` "close" before the response ended means the client left.
 	res.on("close", () => {

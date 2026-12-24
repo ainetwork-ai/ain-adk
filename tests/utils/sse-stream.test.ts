@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import express from "express";
 import type { StreamEvent } from "@/types/stream";
 import { loggers } from "@/utils/logger";
-import { streamEventsToSSE } from "@/utils/sse-stream";
+import { type SSEStreamOptions, streamEventsToSSE } from "@/utils/sse-stream";
 
 const chunk = (delta: string): StreamEvent => ({
 	event: "text_chunk",
@@ -25,11 +25,17 @@ afterEach(() => {
 /** A real HTTP server whose POST /stream runs `streamEventsToSSE` with `setup`. */
 async function serve(
 	setup: (signal: AbortSignal) => Promise<AsyncIterable<StreamEvent>>,
+	options: Partial<SSEStreamOptions> = {},
 ) {
 	const app = express();
 	app.use(express.json());
 	app.post("/stream", (req, res) =>
-		streamEventsToSSE(req, res, { logLabel: "test", userId: "u1", setup }),
+		streamEventsToSSE(req, res, {
+			logLabel: "test",
+			userId: "u1",
+			setup,
+			...options,
+		}),
 	);
 	const server = http.createServer(app);
 	servers.push(server);
@@ -128,5 +134,62 @@ describe("streamEventsToSSE over HTTP", () => {
 		expect(body).toContain('"delta":"a"');
 		expect(body).toContain('"delta":"b"');
 		expect(signal?.aborted).toBe(false);
+	});
+
+	describe("thinking messages", () => {
+		const thinking: StreamEvent = {
+			event: "thinking_process",
+			data: { title: "생각", description: "" },
+		};
+		const readAll = (port: number) =>
+			new Promise<void>((resolve) => {
+				post(port).on("response", (res) => {
+					res.resume();
+					res.on("end", () => resolve());
+				});
+			});
+
+		it("passes thinking to onThinkingProcess with a seeded thread id and no thread_id event", async () => {
+			const onThinkingProcess = jest.fn();
+			const port = await serve(
+				async () =>
+					(async function* () {
+						yield thinking;
+					})(),
+				{ threadId: "existing", onThinkingProcess },
+			);
+			await readAll(port);
+			expect(onThinkingProcess).toHaveBeenCalledWith("existing", thinking.data);
+		});
+
+		it("a thread_id event wins over the seeded thread id", async () => {
+			const onThinkingProcess = jest.fn();
+			const port = await serve(
+				async () =>
+					(async function* () {
+						yield {
+							event: "thread_id",
+							data: { type: "CHAT", userId: "u1", threadId: "new" },
+						} as StreamEvent;
+						yield thinking;
+					})(),
+				{ threadId: "existing", onThinkingProcess },
+			);
+			await readAll(port);
+			expect(onThinkingProcess).toHaveBeenCalledWith("new", thinking.data);
+		});
+
+		it("does not pass thinking on without any thread id", async () => {
+			const onThinkingProcess = jest.fn();
+			const port = await serve(
+				async () =>
+					(async function* () {
+						yield thinking;
+					})(),
+				{ onThinkingProcess },
+			);
+			await readAll(port);
+			expect(onThinkingProcess).not.toHaveBeenCalled();
+		});
 	});
 });

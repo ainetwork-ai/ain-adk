@@ -68,6 +68,8 @@ export class QueryController {
 		await streamEventsToSSE(req, res, {
 			logLabel: "query stream",
 			userId,
+			// A follow-up turn gets no thread_id event; seed it so thinking is stored.
+			threadId,
 			setup: async (signal) =>
 				this.queryService.handleQuery(
 					{ type, userId, threadId, workflowId, title },
