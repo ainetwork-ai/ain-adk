@@ -471,3 +471,58 @@ describe("QueryService.handleQuery on a new thread", () => {
 		expect(events.map((e) => e.event)).toEqual(["thread_id", "text_chunk"]);
 	});
 });
+
+describe("QueryService.generateTitle errors", () => {
+	function makeService(fetch: jest.Mock) {
+		const modelModule = {
+			getModel: () => ({ fetch, generateMessages: (p: unknown) => [p] }),
+			getModelOptions: () => ({}),
+		} as unknown as ModelModule;
+		const memoryModule = {
+			getAgentMemory: () => undefined,
+		} as unknown as MemoryModule;
+		return new QueryService(
+			modelModule,
+			memoryModule,
+			{} as unknown as IntentTriggerService,
+			{} as unknown as IntentFulfillService,
+		);
+	}
+
+	let errorSpy: jest.SpyInstance;
+	beforeEach(() => {
+		errorSpy = jest
+			.spyOn(loggers.intent, "error")
+			.mockImplementation(() => loggers.intent);
+	});
+	afterEach(() => errorSpy.mockRestore());
+
+	it("does not log an error when the title call fails because of the abort", async () => {
+		const controller = new AbortController();
+		const service = makeService(
+			jest.fn(async () => {
+				controller.abort();
+				throw new Error("Request was aborted.");
+			}),
+		);
+		await expect(
+			service.generateTitle("새 질문", undefined, controller.signal),
+		).resolves.toBe("New Chat");
+		expect(errorSpy).not.toHaveBeenCalled();
+	});
+
+	it("still logs a title error when not aborted", async () => {
+		const service = makeService(
+			jest.fn(async () => {
+				throw new Error("model down");
+			}),
+		);
+		await expect(
+			service.generateTitle("새 질문", undefined, new AbortController().signal),
+		).resolves.toBe("New Chat");
+		expect(errorSpy).toHaveBeenCalledWith(
+			"Error generating title",
+			expect.anything(),
+		);
+	});
+});

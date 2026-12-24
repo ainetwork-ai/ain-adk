@@ -88,6 +88,8 @@ export class QueryService {
 			});
 			return response.content || DEFAULT_TITLE;
 		} catch (error) {
+			// An abort (the client left) is not a title failure.
+			if (signal?.aborted) return DEFAULT_TITLE;
 			loggers.intent.error("Error generating title", {
 				error,
 				query,
