@@ -220,11 +220,11 @@ pnpm release:beta:first   # publishes the version already in package.json (0.9.0
 pnpm release:beta         # bumps to the next beta (0.9.0-beta.1, -beta.2, ...) and publishes it
 ```
 
-Both run release-it, so they build, publish to npm, commit, tag `<version>` (e.g. `0.9.0-beta.0`, like the existing `0.8.10` tags) and push. Run them from `main` (with `origin/main` as its upstream) and a clean working tree, logged in to npm (`npm whoami`): npm publishes before the push, so a push that git refuses leaves a published version with an unpushed tag. `pnpm release:beta -- --release-version` prints the version that would be published. `--dry-run` shows every step, but for `release:beta` it still rewrites the version in `package.json` (`git checkout package.json` afterwards).
+Both run release-it, so they build, publish to npm, commit, tag `<version>` (e.g. `0.9.0-beta.0`, like the existing `0.8.10` tags) and push. Run them from `main` (with `origin/main` as its upstream) and a clean working tree, logged in to npm (`npm whoami`): npm publishes before the push, so a push that git refuses leaves a published version with an unpushed tag. `pnpm release:beta --release-version` prints the version that would be published. `--dry-run` shows every step, but for `release:beta` it still rewrites the version in `package.json` (`git checkout package.json` afterwards).
 
 Consumers install a beta with `pnpm add @ainetwork/adk@beta` (whatever `beta` points to now) or pin an exact version, e.g. `"@ainetwork/adk": "0.9.0-beta.0"`. A range like `^0.9.0` does not match prereleases; `^0.9.0-beta.0` matches the betas and the later 0.9.x releases.
 
-To promote, release the final version normally: `pnpm release -- 0.9.0` publishes `0.9.0` under `latest`. The `beta` tag keeps pointing at the last beta until the next beta is published (`npm dist-tag rm @ainetwork/adk beta` removes it).
+To promote, release the final version normally: `pnpm release 0.9.0` publishes `0.9.0` under `latest`. The `beta` tag keeps pointing at the last beta until the next beta is published (`npm dist-tag rm @ainetwork/adk beta` removes it).
 
 ## Migrating to 0.9.0
 
