@@ -1241,6 +1241,39 @@ describe("ToolCallingService", () => {
 				);
 			});
 
+			it("announces and counts only the queued same-turn calls that run", async () => {
+				const model = makeModel([
+					streamOf([
+						a2aCall(0, "id_1", "agentX", "r1"),
+						a2aCall(1, "id_2", "agentX", "r2"),
+						a2aCall(2, "id_3", "agentX", "r3"),
+					]),
+					streamOf([textChunk("done")]),
+				]);
+				const a2a = {
+					useTool: jest.fn(async function* () {
+						throw new Error("agent unreachable");
+					}),
+				} as unknown as A2AModule;
+				const svc = new ToolCallingService(makeModelModule(model), a2a);
+
+				const { events, result } = await drain(
+					svc.run({
+						messages: [],
+						tools: [a2aTool("agentX")],
+						query: "q",
+						thread: makeThread(),
+					}),
+				);
+
+				const thinking = events.filter((e) => e.event === "thinking_process");
+				expect(thinking).toHaveLength(2);
+				expect(result.toolCallsExecuted).toBe(2);
+				expect(resultsOf(model)[2].content).toBe(
+					'A2A agent "agentX" failed 2 times for this request. Do not call it again.',
+				);
+			});
+
 			it("one failure then a success still works", async () => {
 				const model = makeModel([
 					streamOf([a2aCall(0, "id_1", "agentX", "r1")]),

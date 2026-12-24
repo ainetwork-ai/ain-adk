@@ -38,6 +38,11 @@ type ToolJob = {
 	blocked?: () => string | undefined;
 	/** A2A only: un-records the request (may be asked again) and counts the failure. */
 	onFailure?: () => void;
+	/**
+	 * A2A only, for a call queued behind another call to the same agent: it may
+	 * still be blocked, so it is announced (and counted) only when it starts.
+	 */
+	start?: () => StreamEvent;
 };
 
 export class ToolCallingService {
@@ -199,6 +204,13 @@ export class ToolCallingService {
 					protocolArgs,
 					request: params.query,
 				};
+				const announcement: StreamEvent = {
+					event: "thinking_process",
+					data: {
+						title: `[${getManifest().name}] ${selectedTool.protocol} 실행: ${toolName}`,
+						description: truncateThinkingDescription(thinkingText),
+					},
+				};
 
 				if (selectedTool.protocol === CONNECTOR_PROTOCOL_TYPE.A2A) {
 					const { request } = protocolArgs;
@@ -232,18 +244,20 @@ export class ToolCallingService {
 						asked.delete(trimmed);
 						a2aFailures.set(key, (a2aFailures.get(key) ?? 0) + 1);
 					};
-					a2aLanes.set(key, [...(a2aLanes.get(key) ?? []), job]);
+					const lane = a2aLanes.get(key);
+					if (lane) {
+						job.start = () => {
+							executed += 1;
+							return announcement;
+						};
+						lane.push(job);
+						continue;
+					}
+					a2aLanes.set(key, [job]);
 				} else {
 					units.push(this.runJobs([job], results, params.thread));
 				}
-
-				yield {
-					event: "thinking_process",
-					data: {
-						title: `[${getManifest().name}] ${selectedTool.protocol} 실행: ${toolName}`,
-						description: truncateThinkingDescription(thinkingText),
-					},
-				};
+				yield announcement;
 				executed += 1;
 			}
 
@@ -298,6 +312,7 @@ export class ToolCallingService {
 				results[job.position] = { content: blocked, isError: true };
 				continue;
 			}
+			if (job.start) yield job.start();
 			try {
 				const content = yield* this.executeTool({ ...job, thread });
 				loggers.intent.debug("Tool Result", { toolResult: content });
