@@ -23,6 +23,9 @@ export const MAX_TOOL_ITERATIONS = 15;
 /** Max A2A calls to one agent within one `run` (duplicates are not counted). */
 export const MAX_A2A_CALLS_PER_AGENT = 3;
 
+/** Failed A2A calls to one agent within one `run` before it is no longer called. */
+export const MAX_A2A_FAILURES_PER_AGENT = 2;
+
 type ToolResult = { content: string; isError?: true };
 type ToolJob = {
 	position: number;
@@ -31,8 +34,10 @@ type ToolJob = {
 	protocolArgs: Record<string, unknown>;
 	/** Text sent to an A2A agent; the user query unless the model wrote one. */
 	request: string;
-	/** Un-records a failed A2A request so the model may ask it again. */
-	release?: () => void;
+	/** A2A only: set when the agent reached the failure cap; skip the call. */
+	blocked?: () => string | undefined;
+	/** A2A only: un-records the request (may be asked again) and counts the failure. */
+	onFailure?: () => void;
 };
 
 export class ToolCallingService {
@@ -77,6 +82,11 @@ export class ToolCallingService {
 		const modelOptions = this.modelModule.getModelOptions();
 		// Per connector: the trimmed requests already sent in this run.
 		const a2aRequests = new Map<string, Set<string>>();
+		const a2aFailures = new Map<string, number>();
+		const failureCapMessage = (key: string, toolName: string) =>
+			(a2aFailures.get(key) ?? 0) >= MAX_A2A_FAILURES_PER_AGENT
+				? `A2A agent "${toolName}" failed ${MAX_A2A_FAILURES_PER_AGENT} times for this request. Do not call it again.`
+				: undefined;
 		let executed = 0;
 		let isFirstCall = true;
 
@@ -198,6 +208,11 @@ export class ToolCallingService {
 					const key = selectedTool.connectorName;
 					const asked = a2aRequests.get(key) ?? new Set<string>();
 					a2aRequests.set(key, asked);
+					const failedOut = failureCapMessage(key, toolName);
+					if (failedOut) {
+						reject(failedOut);
+						continue;
+					}
 					if (asked.has(job.request.trim())) {
 						reject(
 							`A2A agent "${toolName}" was already asked this exact request. Use the earlier answer.`,
@@ -212,7 +227,11 @@ export class ToolCallingService {
 					}
 					const trimmed = job.request.trim();
 					asked.add(trimmed);
-					job.release = () => asked.delete(trimmed);
+					job.blocked = () => failureCapMessage(key, toolName);
+					job.onFailure = () => {
+						asked.delete(trimmed);
+						a2aFailures.set(key, (a2aFailures.get(key) ?? 0) + 1);
+					};
 					a2aLanes.set(key, [...(a2aLanes.get(key) ?? []), job]);
 				} else {
 					units.push(this.runJobs([job], results, params.thread));
@@ -273,12 +292,18 @@ export class ToolCallingService {
 		thread: ThreadObject,
 	): AsyncGenerator<StreamEvent, void> {
 		for (const job of jobs) {
+			// An earlier job in this lane may have used up the agent's failures.
+			const blocked = job.blocked?.();
+			if (blocked) {
+				results[job.position] = { content: blocked, isError: true };
+				continue;
+			}
 			try {
 				const content = yield* this.executeTool({ ...job, thread });
 				loggers.intent.debug("Tool Result", { toolResult: content });
 				results[job.position] = { content };
 			} catch (error) {
-				job.release?.();
+				job.onFailure?.();
 				const message = error instanceof Error ? error.message : String(error);
 				loggers.intent.error("Tool execution failed", {
 					toolName: job.toolName,

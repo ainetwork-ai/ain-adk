@@ -3,6 +3,7 @@ import type { A2AModule, MCPModule, ModelModule } from "@/modules";
 import type { BaseModel } from "@/modules/models/base.model";
 import {
 	MAX_A2A_CALLS_PER_AGENT,
+	MAX_A2A_FAILURES_PER_AGENT,
 	MAX_TOOL_ITERATIONS,
 	ToolCallingService,
 } from "@/services/tool-calling.service";
@@ -1161,6 +1162,149 @@ describe("ToolCallingService", () => {
 				"ok",
 				"ok",
 			]);
+		});
+
+		describe("failure cap", () => {
+			let errorSpy: jest.SpyInstance;
+			beforeEach(() => {
+				errorSpy = jest
+					.spyOn(loggers.intent, "error")
+					.mockReturnValue(loggers.intent);
+			});
+			afterEach(() => errorSpy.mockRestore());
+
+			const resultsOf = (model: jest.Mocked<AnyModel>) =>
+				(model.appendToolResult as jest.Mock).mock.calls.map((c) => c[1]);
+
+			it("rejects a call to an agent that already failed the max times, without executing it", async () => {
+				expect(MAX_A2A_FAILURES_PER_AGENT).toBe(2);
+				const model = makeModel([
+					streamOf([a2aCall(0, "id_1", "agentX", "r1")]),
+					streamOf([a2aCall(0, "id_2", "agentX", "r1")]),
+					streamOf([a2aCall(0, "id_3", "agentX", "r1")]),
+					streamOf([textChunk("done")]),
+				]);
+				const a2a = {
+					useTool: jest.fn(async function* () {
+						throw new Error("agent unreachable");
+					}),
+				} as unknown as A2AModule;
+				const svc = new ToolCallingService(makeModelModule(model), a2a);
+
+				await drain(
+					svc.run({
+						messages: [],
+						tools: [a2aTool("agentX")],
+						query: "q",
+						thread: makeThread(),
+					}),
+				);
+
+				expect(a2a.useTool).toHaveBeenCalledTimes(2);
+				expect(resultsOf(model)[2]).toEqual({
+					toolCallId: "id_3",
+					toolName: "agentX",
+					content:
+						'A2A agent "agentX" failed 2 times for this request. Do not call it again.',
+					isError: true,
+				});
+			});
+
+			it("rejects a queued same-turn call once the agent reached the cap", async () => {
+				const model = makeModel([
+					streamOf([
+						a2aCall(0, "id_1", "agentX", "r1"),
+						a2aCall(1, "id_2", "agentX", "r2"),
+						a2aCall(2, "id_3", "agentX", "r3"),
+					]),
+					streamOf([textChunk("done")]),
+				]);
+				const a2a = {
+					useTool: jest.fn(async function* () {
+						throw new Error("agent unreachable");
+					}),
+				} as unknown as A2AModule;
+				const svc = new ToolCallingService(makeModelModule(model), a2a);
+
+				await drain(
+					svc.run({
+						messages: [],
+						tools: [a2aTool("agentX")],
+						query: "q",
+						thread: makeThread(),
+					}),
+				);
+
+				expect(a2a.useTool).toHaveBeenCalledTimes(2);
+				expect(resultsOf(model)[2].content).toBe(
+					'A2A agent "agentX" failed 2 times for this request. Do not call it again.',
+				);
+			});
+
+			it("one failure then a success still works", async () => {
+				const model = makeModel([
+					streamOf([a2aCall(0, "id_1", "agentX", "r1")]),
+					streamOf([a2aCall(0, "id_2", "agentX", "r1")]),
+					streamOf([textChunk("done")]),
+				]);
+				let calls = 0;
+				const a2a = {
+					useTool: jest.fn(async function* () {
+						calls += 1;
+						if (calls === 1) throw new Error("agent unreachable");
+						return "ok";
+					}),
+				} as unknown as A2AModule;
+				const svc = new ToolCallingService(makeModelModule(model), a2a);
+
+				await drain(
+					svc.run({
+						messages: [],
+						tools: [a2aTool("agentX")],
+						query: "q",
+						thread: makeThread(),
+					}),
+				);
+
+				expect(a2a.useTool).toHaveBeenCalledTimes(2);
+				expect(resultsOf(model)[1]).toEqual({
+					toolCallId: "id_2",
+					toolName: "agentX",
+					content: "ok",
+				});
+			});
+
+			it("failures of one agent do not affect another", async () => {
+				const model = makeModel([
+					streamOf([a2aCall(0, "id_1", "agentA", "r1")]),
+					streamOf([a2aCall(0, "id_2", "agentA", "r2")]),
+					streamOf([a2aCall(0, "id_3", "agentB", "r1")]),
+					streamOf([textChunk("done")]),
+				]);
+				const a2a = {
+					useTool: jest.fn(async function* (tool: ConnectorTool) {
+						if (tool.toolName === "agentA") throw new Error("down");
+						return "ok";
+					}),
+				} as unknown as A2AModule;
+				const svc = new ToolCallingService(makeModelModule(model), a2a);
+
+				await drain(
+					svc.run({
+						messages: [],
+						tools: [a2aTool("agentA"), a2aTool("agentB")],
+						query: "q",
+						thread: makeThread(),
+					}),
+				);
+
+				expect(a2a.useTool).toHaveBeenCalledTimes(3);
+				expect(resultsOf(model)[2]).toEqual({
+					toolCallId: "id_3",
+					toolName: "agentB",
+					content: "ok",
+				});
+			});
 		});
 
 		it("closes the A2A stream when the consumer stops mid-call", async () => {
