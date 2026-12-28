@@ -171,6 +171,45 @@ Benefits:
 - Agent discovery via well-known endpoints (`.well-known/agent-card.json`)
 - Task delegation with thread context passing
 - Protocol version 0.3.0 support
+- Closed by default: the `/a2a` endpoint is mounted only when the `a2a` option opens it (see below)
+
+##### Receiving A2A requests: the `a2a` option
+
+`/a2a` serves only when `manifest.url` is a valid http(s) URL **and** the third `AINAgent` argument has `a2a`:
+
+```typescript
+const agent = new AINAgent(manifest, modules, {
+  // Accept requests signed by these agent addresses (0x + 40 hex, any casing).
+  a2a: { auth: "wallet", trustedAgents: ["0x…", "0x…"] },
+  // or, only on a network you trust:
+  // a2a: { auth: "none" },
+});
+```
+
+- **Not set (default):** `/a2a` is not mounted (requests get 404); the agent card is still served. A startup log line says how to open it.
+- **`{ auth: "wallet", trustedAgents }`:** every request to `/a2a` needs `Authorization: Bearer <token>` signed by one of `trustedAgents`; anything else gets HTTP 401 with `{ "error": "Unauthorized", "reason": "<code>" }` (the reason is also logged). The verified address (lowercase) becomes the thread's user id; the request's `metadata.agentId` is ignored. An empty list rejects everything; a malformed address throws when the agent is constructed.
+- **`{ auth: "none" }`:** no verification (the pre-0.9 behaviour), logged as a warning at startup. The caller-supplied `metadata.agentId` is used as the user id, so any caller that reaches `/a2a` can act as any user.
+
+The token is `adk1.<base64url(JSON)>.<signature hex>`. The JSON is `{ iss, aud, iat, exp, bodyHash }`: the signer's address, the URL the request is sent to (compared as an exact string with this agent's card `url`), issue and expiry time in seconds (60 seconds apart; the receiver tolerates 60 seconds of clock difference), and the SHA-256 hex of the request body bytes. The signature is an EIP-191 `personal_sign` (secp256k1, keccak256) over `adk1.<base64url>`.
+
+What `"wallet"` does and does not give you:
+
+- It authenticates the **calling agent**, not an end user. Every request a trusted agent sends lands in threads owned by that agent's address.
+- There is no nonce: a captured request can be replayed unchanged while its token is valid (up to 60 seconds after it was issued, plus the 60 seconds of clock tolerance). A replay can only repeat the identical body to the same agent, which appends the same question to the same thread once more. Use HTTPS so tokens cannot be captured.
+- secp256k1 signatures are not post-quantum. The `adk1` prefix versions the token format so the scheme can change later.
+
+##### Sending A2A requests: `A2AModule({ privateKey })`
+
+```typescript
+import { addressFromPrivateKey } from "@ainetwork/adk";
+import { A2AModule } from "@ainetwork/adk/modules";
+
+const privateKey = process.env.A2A_PRIVATE_KEY!; // 32-byte hex, with or without 0x
+console.log(addressFromPrivateKey(privateKey)); // give this address to the receiving agents' operators
+const a2aModule = new A2AModule({ privateKey });
+```
+
+With a key, every A2A request (streaming included, one token per HTTP request) carries a token for the URL it is sent to and its exact body, and `metadata.agentId` is the key's address. The agent card is fetched without a token. Without a key (`new A2AModule()`), requests are sent unsigned with a random `metadata.agentId`, as before. A malformed key throws. The SDK does not read environment variables itself; the application passes the key.
 
 ### Key Features
 
@@ -211,6 +250,7 @@ Consumers install a beta with `pnpm add @ainetwork/adk@beta` (whatever `beta` po
 
 The query pipeline was restructured. Breaking changes:
 
+- `/a2a` is closed unless `a2a` is configured: without the new `a2a` option of `AINAgent` (third argument), `/a2a` is not mounted and peer agents get 404, even with `manifest.url` set. Open it in one of two ways: `{ auth: "wallet", trustedAgents: [addresses] }` (callers sign each request with `new A2AModule({ privateKey })`; the verified address becomes the thread's user id), or `{ auth: "none" }` to keep the old unauthenticated behaviour on a trusted network. See "Receiving A2A requests".
 - `BaseModel.generateMessages({ query, thread, systemPrompt })` is now `generateMessages({ query, history?, systemPrompt? })`: it takes `history` instead of `thread`. `history` is the projected model context (`ContextMessage[]` = `{ role, text }`, from `toModelHistory(thread, turn?)`; import them from `@ainetwork/adk/types/model-context` and `@ainetwork/adk/utils/model-context`). Code in `onIntentFulfill` / `onIntentFallback` hooks that called `generateMessages({ query, thread })` must pass the `history` from the hook context instead.
 - `IntentTriggerResult.needsAggregation` is removed; the result is `{ intents }`.
 - `FulfillmentResult` is removed.
@@ -334,7 +374,7 @@ loggers.model.error('Model API error');
 - `POST /api/document/update/:id` - Update document (`title`/`content`/`slots`/`labels`; marks `editedManually`)
 - `POST /api/document/delete/:id` - Delete document
 
-### A2A Server Endpoints (when `manifest.url` is configured)
+### A2A Server Endpoints (when `manifest.url` is configured; `/a2a` also needs the `a2a` option)
 - `GET /.well-known/agent.json` - Agent discovery endpoint (A2A ~v0.2.0)
 - `GET /.well-known/agent-card.json` - Agent discovery endpoint (A2A v0.3.0~)
   - Returns `AgentCard` with capabilities and supported modes
@@ -342,7 +382,7 @@ loggers.model.error('Model API error');
   - Uses the `@a2a-js/sdk` JSON-RPC transport
   - Supports JSON-RPC responses and SDK-managed SSE streaming responses
   - A2A `contextId` is treated as the AIN-ADK thread ID
-  - **Security:** `/a2a` is not behind the auth (or authz) middleware. It takes the user id from the message's `metadata.agentId` and the thread id from `contextId` as sent, so a caller can continue any thread of any user id it names: that thread's history goes into the model context of the answer it gets back, and its question and the answer are appended to the thread (an unknown thread id creates the thread). Expose it only to trusted peer agents: a private network, an authenticating gateway in front of it, or equivalent.
+  - **Security:** `/a2a` is never behind the auth (or authz) middleware. It is mounted only when the `a2a` option is set (see "Receiving A2A requests"). With `{ auth: "wallet" }` the calling agent is authenticated by a signed token and owns the threads it uses (the thread id is still the request's `contextId`, scoped to that owner). With `{ auth: "none" }` the user id is taken from the message's `metadata.agentId` as sent, so a caller can continue any thread of any user id it names: expose it only to trusted peer agents on a private network, behind an authenticating gateway, or equivalent.
 
 ## Build System
 
