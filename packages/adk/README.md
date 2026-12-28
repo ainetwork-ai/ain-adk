@@ -187,15 +187,33 @@ const agent = new AINAgent(manifest, modules, {
 ```
 
 - **Not set (default):** `/a2a` is not mounted (requests get 404); the agent card is still served. A startup log line says how to open it.
-- **`{ auth: "wallet", trustedAgents }`:** every request to `/a2a` needs `Authorization: Bearer <token>` signed by one of `trustedAgents`; anything else gets HTTP 401 with `{ "error": "Unauthorized", "reason": "<code>" }` (the reason is also logged). The verified address (lowercase) becomes the thread's user id; the request's `metadata.agentId` is ignored. An empty list rejects everything; a malformed address throws when the agent is constructed.
+- **`{ auth: "wallet", trustedAgents }`:** every request that reaches `/a2a` needs `Authorization: Bearer <token>` signed by one of `trustedAgents`. A request without a valid token gets HTTP 401 with `{ "error": "Unauthorized", "reason": "<code>" }` (the reason is also logged). Some requests are answered before the token is checked: a CORS preflight (`OPTIONS`) gets 204 from the CORS middleware, a JSON body in an unsupported charset gets 400 and a body over the 25 MB limit gets 413 from the body parser; none of them reaches the A2A handler. The body must be `application/json`.
+  - The verified address (lowercase) becomes the thread's user id; the request's `metadata.agentId` is ignored.
+  - A2A tasks belong to the verified caller that created them: another caller's task id answers "task not found" to `tasks/get`, `tasks/cancel`, `tasks/resubscribe` and to `message/send` / `message/stream` with that `taskId`.
+  - An empty list rejects everything; a malformed address throws when the agent is constructed. The list is not secret: the 401 reason tells a caller whether the address it claims is listed.
 - **`{ auth: "none" }`:** no verification (the pre-0.9 behaviour), logged as a warning at startup. The caller-supplied `metadata.agentId` is used as the user id, so any caller that reaches `/a2a` can act as any user.
 
-The token is `adk1.<base64url(JSON)>.<signature hex>`. The JSON is `{ iss, aud, iat, exp, bodyHash }`: the signer's address, the URL the request is sent to (compared as an exact string with this agent's card `url`), issue and expiry time in seconds (60 seconds apart; the receiver tolerates 60 seconds of clock difference), and the SHA-256 hex of the request body bytes. The signature is an EIP-191 `personal_sign` (secp256k1, keccak256) over `adk1.<base64url>`.
+The token is `adk1.<base64url(JSON)>.<signature hex>`. The JSON is `{ iss, aud, iat, exp, bodyHash }`:
+
+- `iss`: the signer's address.
+- `aud`: the URL the request is sent to. The receiver compares it, as an exact string, with its own agent card `url`, which is `manifest.url` with the path replaced by `/a2a`.
+- `iat`, `exp`: issue and expiry time in seconds, `exp = iat + 60`. The receiver accepts a token only while `iat - 60 <= now <= exp` on its own clock: 60 seconds of tolerance for a signer clock running ahead, none after `exp`.
+- `bodyHash`: the SHA-256 hex of the request body bytes, after any `Content-Encoding` is decoded (the SDK client sends uncompressed bodies).
+
+The signature is an EIP-191 `personal_sign` (secp256k1, keccak256) over `adk1.<base64url>`: 65 bytes r‖s‖v as hex (with or without `0x`), with v = 27 or 28 and a low s, as Ethereum signers produce.
 
 What `"wallet"` does and does not give you:
 
-- It authenticates the **calling agent**, not an end user. Every request a trusted agent sends lands in threads owned by that agent's address.
-- There is no nonce: a captured request can be replayed unchanged while its token is valid (up to 60 seconds after it was issued, plus the 60 seconds of clock tolerance). A replay can only repeat the identical body to the same agent, which appends the same question to the same thread once more. Use HTTPS so tokens cannot be captured.
+- It authenticates the **calling agent**, not an end user. Every request a trusted agent sends lands in threads and tasks owned by that agent's address.
+- It is one-way: the receiver authenticates the caller. The caller does not authenticate the receiver beyond the URL it connects to and that connection's TLS.
+- There is no nonce: a captured request can be replayed unchanged while its token is accepted. A replayed request is processed again: it is added to the same thread, and the replayer receives the new answer, which is generated with that thread's history in context. A replayed `tasks/get` returns that task again. The worst case, from the moment the token was signed:
+  - clocks in sync: 60 seconds;
+  - signer clock up to 60 seconds ahead of the receiver: up to 120 seconds;
+  - signer clock behind the receiver: shorter, and 60 seconds or more behind rejects every token as `expired`. Keep the clocks synchronised (NTP).
+
+  Use HTTPS so requests cannot be captured.
+- A token is valid at every agent whose card `url` equals its `aud`. Give each agent a distinct `manifest.url` origin (the path is replaced by `/a2a`, so `https://host/a` and `https://host/b` share `https://host/a2a`), and do not share a key between environments that reuse the same URL (for example `http://localhost:…` in development and production).
+- Behind a reverse proxy, `manifest.url` must be the public URL callers use. Otherwise every caller is rejected with `wrong_audience`.
 - secp256k1 signatures are not post-quantum. The `adk1` prefix versions the token format so the scheme can change later.
 
 ##### Sending A2A requests: `A2AModule({ privateKey })`
@@ -209,7 +227,7 @@ console.log(addressFromPrivateKey(privateKey)); // give this address to the rece
 const a2aModule = new A2AModule({ privateKey });
 ```
 
-With a key, every A2A request (streaming included, one token per HTTP request) carries a token for the URL it is sent to and its exact body, and `metadata.agentId` is the key's address. The agent card is fetched without a token. Without a key (`new A2AModule()`), requests are sent unsigned with a random `metadata.agentId`, as before. A malformed key throws. The SDK does not read environment variables itself; the application passes the key.
+With a key, every A2A request (streaming included, one token per HTTP request) carries a token for the URL it is sent to and its exact body, and `metadata.agentId` is the key's address. The agent card is fetched without a token. Only the JSON-RPC transport is used: a peer whose card offers no JSON-RPC interface fails with "No compatible transport found" rather than receiving an unsigned request. Without a key (`new A2AModule()`), requests are sent unsigned with a random `metadata.agentId`, as before. A malformed key throws. The SDK does not read environment variables itself; the application passes the key.
 
 ### Key Features
 
@@ -382,7 +400,7 @@ loggers.model.error('Model API error');
   - Uses the `@a2a-js/sdk` JSON-RPC transport
   - Supports JSON-RPC responses and SDK-managed SSE streaming responses
   - A2A `contextId` is treated as the AIN-ADK thread ID
-  - **Security:** `/a2a` is never behind the auth (or authz) middleware. It is mounted only when the `a2a` option is set (see "Receiving A2A requests"). With `{ auth: "wallet" }` the calling agent is authenticated by a signed token and owns the threads it uses (the thread id is still the request's `contextId`, scoped to that owner). With `{ auth: "none" }` the user id is taken from the message's `metadata.agentId` as sent, so a caller can continue any thread of any user id it names: expose it only to trusted peer agents on a private network, behind an authenticating gateway, or equivalent.
+  - **Security:** `/a2a` is never behind the auth (or authz) middleware. It is mounted only when the `a2a` option is set (see "Receiving A2A requests"). With `{ auth: "wallet" }` the calling agent is authenticated by a signed token and owns the threads and tasks it uses (the thread id is still the request's `contextId`, scoped to that owner). With `{ auth: "none" }` the user id is taken from the message's `metadata.agentId` as sent, so a caller can continue any thread of any user id it names: expose it only to trusted peer agents on a private network, behind an authenticating gateway, or equivalent.
 
 ## Build System
 

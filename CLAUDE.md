@@ -78,7 +78,7 @@ The rest of this file describes the SDK (`packages/adk`).
      - RESTful API for inter-agent communication
      - Agent discovery via well-known endpoints
      - Task delegation with context passing
-     - `new A2AModule({ privateKey })` signs every outgoing A2A POST (wrapped JSON-RPC transport fetch) and sends its address as `metadata.agentId`
+     - `new A2AModule({ privateKey })` signs every outgoing A2A POST (only a JSON-RPC transport with a wrapped fetch is registered) and sends its address as `metadata.agentId`
 
 3. **Configuration Layer** (`packages/adk/src/config/`)
    - `agent.ts`: Global agent instance access
@@ -160,7 +160,7 @@ The rest of this file describes the SDK (`packages/adk`).
 4. **API Endpoints**
    - Standard query endpoints: `/query`
    - API for agent management: `/api`
-   - A2A endpoints: `/a2a`, mounted only when `manifest.url` is valid and the `AINAgent` option `a2a` is set: `{ auth: "wallet", trustedAgents }` (bearer token signed per request, verified by `packages/adk/src/middlewares/a2a-auth.middleware.ts`; the verified address is the thread owner) or `{ auth: "none" }` (caller-supplied `metadata.agentId`). Absent means closed (404). Tokens: `packages/adk/src/utils/a2a-auth.ts`
+   - A2A endpoints: `/a2a`, mounted only when `manifest.url` is valid and the `AINAgent` option `a2a` is set: `{ auth: "wallet", trustedAgents }` (bearer token signed per request, verified by `packages/adk/src/middlewares/a2a-auth.middleware.ts`; the verified address owns the thread and, via `OwnedTaskStore` in `packages/adk/src/routes/a2a.routes.ts`, the A2A tasks) or `{ auth: "none" }` (caller-supplied `metadata.agentId`). Absent means closed (404). Tokens: `packages/adk/src/utils/a2a-auth.ts`
 
 5. **Testing**
    - Use Jest for unit tests
