@@ -1,0 +1,18 @@
+{
+  "$schema": "node_modules/lerna/schemas/lerna-schema.json",
+  "version": "independent",
+  "packages": [
+    "packages/memory/*",
+    "packages/models/*",
+    "packages/auth/*",
+    "packages/authz/*",
+    "examples/*"
+  ],
+  "npmClient": "pnpm",
+  "command": {
+    "publish": {
+      "ignoreChanges": ["examples/**"],
+      "message": "chore(release): publish"
+    }
+  }
+}

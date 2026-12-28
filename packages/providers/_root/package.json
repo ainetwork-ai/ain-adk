@@ -1,0 +1,40 @@
+{
+  "name": "ain-adk-providers",
+  "version": "0.1.0",
+  "packageManager": "pnpm@10.33.0",
+  "private": true,
+  "workspaces": [
+    "packages/memory/*",
+    "packages/models/*",
+    "packages/auth/*",
+    "packages/authz/*",
+    "examples/*"
+  ],
+  "scripts": {
+    "build": "lerna run build",
+    "clean": "lerna run clean && lerna clean",
+    "release": "lerna run build && lerna publish --no-private",
+    "publish:lerna": "lerna run build && lerna publish --no-private",
+    "release:beta:first": "lerna run build && lerna publish preminor --preid beta --dist-tag beta --no-private",
+    "release:beta": "lerna run build && lerna publish prerelease --preid beta --dist-tag beta --no-private",
+    "lint": "npx @biomejs/biome check",
+    "lint:write": "npx @biomejs/biome check --write",
+    "test": "jest",
+    "update:adk": "node scripts/update-adk.mjs"
+  },
+  "devDependencies": {
+    "@ainetwork/adk": "^0.9.0-beta.0",
+    "@types/jest": "^30.0.0",
+    "jest": "^30.5.2",
+    "lerna": "^8.2.4",
+    "ts-jest": "^29.4.15",
+    "tsup": "^8.5.1",
+    "typescript": "^5.9.3"
+  },
+  "license": "MIT",
+  "pnpm": {
+    "overrides": {
+      "@ainetwork/adk": "file:../ain-adk"
+    }
+  }
+}
