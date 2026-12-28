@@ -18,6 +18,14 @@ logs
 *.log
 npm-debug.log*
 
+# lockfiles of other package managers (pnpm-lock.yaml at the root is the only one)
+packages/**/yarn.lock
+packages/**/package-lock.json
+
+# example agent caches
+.channels_cache.json
+.users_cache.json
+
 fol-store/
 
 .claude

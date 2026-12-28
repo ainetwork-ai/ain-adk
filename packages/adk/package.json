@@ -1,0 +1,108 @@
+{
+	"name": "@ainetwork/adk",
+	"version": "0.9.0-beta.0",
+	"description": "AI Network Agent Development Kit",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/ainetwork-ai/ain-adk.git",
+		"directory": "packages/adk"
+	},
+	"homepage": "https://github.com/ainetwork-ai/ain-adk/tree/main/packages/adk#readme",
+	"bugs": "https://github.com/ainetwork-ai/ain-adk/issues",
+	"packageManager": "pnpm@10.33.0",
+	"author": "AI Network (https://ainetwork.ai)",
+	"type": "module",
+	"engines": {
+		"node": ">=20"
+	},
+	"main": "./dist/cjs/index.cjs",
+	"module": "./dist/esm/index.js",
+	"types": "./dist/esm/index.d.ts",
+	"exports": {
+		".": {
+			"types": "./dist/esm/index.d.ts",
+			"import": "./dist/esm/index.js",
+			"require": "./dist/cjs/index.cjs",
+			"default": "./dist/esm/index.js"
+		},
+		"./modules": {
+			"types": "./dist/esm/modules/index.d.ts",
+			"import": "./dist/esm/modules/index.js",
+			"require": "./dist/cjs/modules/index.cjs",
+			"default": "./dist/esm/modules/index.js"
+		},
+		"./types/*": {
+			"types": "./dist/esm/types/*.d.ts",
+			"import": "./dist/esm/types/*.js",
+			"require": "./dist/cjs/types/*.cjs",
+			"default": "./dist/esm/types/*.js"
+		},
+		"./utils/*": {
+			"types": "./dist/esm/utils/*.d.ts",
+			"import": "./dist/esm/utils/*.js",
+			"require": "./dist/cjs/utils/*.cjs",
+			"default": "./dist/esm/utils/*.js"
+		}
+	},
+	"files": [
+		"dist",
+		"README.md",
+		"LICENSE"
+	],
+	"scripts": {
+		"prebuild": "pnpm clean",
+		"build": "tsup",
+		"clean": "rm -rf dist",
+		"test": "jest --passWithNoTests"
+	},
+	"keywords": [],
+	"license": "MIT",
+	"devDependencies": {
+		"@eslint/js": "^9.39.5",
+		"@types/cors": "^2.8.19",
+		"@types/express": "^5.0.6",
+		"@types/jest": "^30.0.0",
+		"@types/node": "^24.19.5",
+		"@types/supertest": "^7.2.1",
+		"eslint": "^9.39.5",
+		"jest": "^30.5.2",
+		"supertest": "^7.3.2",
+		"ts-jest": "^29.4.15",
+		"ts-node": "^10.9.2",
+		"tsup": "^8.5.1",
+		"tsx": "^4.23.16",
+		"typescript": "^5.9.3",
+		"typescript-eslint": "^8.77.0"
+	},
+	"dependencies": {
+		"@a2a-js/sdk": "^0.3.14",
+		"@modelcontextprotocol/sdk": "^1.32.3",
+		"cors": "^2.8.6",
+		"dotenv": "^16.6.1",
+		"exceljs": "^4.4.0",
+		"express": "^5.3.0",
+		"helmet": "^8.3.1",
+		"http-status-codes": "^2.3.0",
+		"mammoth": "^1.13.0",
+		"node-cron": "^4.6.0",
+		"uuid": "^11.1.1",
+		"winston": "^3.19.0",
+		"winston-daily-rotate-file": "^5.0.0"
+	},
+	"publishConfig": {
+		"registry": "https://registry.npmjs.org"
+	},
+	"typesVersions": {
+		"*": {
+			"modules": [
+				"dist/esm/modules/index.d.ts"
+			],
+			"types/*": [
+				"dist/esm/types/*.d.ts"
+			],
+			"utils/*": [
+				"dist/esm/utils/*.d.ts"
+			]
+		}
+	}
+}

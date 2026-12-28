@@ -1,386 +1,198 @@
-<img width="948" height="851" alt="violet" src="https://github.com/user-attachments/assets/21cdd435-6532-4ce5-b0cd-751e76d3bd7b" />
+# AI Network Agent Development Kit
 
-# AI Network Agent Development Kit (AIN-ADK)
+This repository holds the AI Network Agent Development Kit (`@ainetwork/adk`) and its official provider packages, which connect ADK agents to model APIs, memory stores and identity providers. It is a [pnpm workspace](https://pnpm.io/workspaces); releases are made with [Changesets](https://github.com/changesets/changesets), with all packages in one fixed group, so they always share one version.
 
-A TypeScript library for building AI agents with multi-protocol support including MCP (Model Context Protocol) and A2A (Agent-to-Agent) communication.
+The SDK documentation, including the [0.9 migration notes](./packages/adk/README.md#migrating-to-090-beta), is in [`packages/adk/README.md`](./packages/adk/README.md).
 
-## NOTE
-**IMPORTANT: This project is currently under active development. Features may be incomplete, and there might be significant changes in future updates. Please be aware that some functionalities may not work as expected or might change without prior notice.**
+## Packages
 
-## Features
+| Package | Path | Description |
+| --- | --- | --- |
+| `@ainetwork/adk` | [`packages/adk`](./packages/adk/) | The SDK: agent server, intent routing, tool loop, MCP and A2A connectors, module interfaces |
+| `@ainetwork/adk-provider-model-azure` | [`packages/providers/models/azure`](./packages/providers/models/azure/) | Azure OpenAI models |
+| `@ainetwork/adk-provider-model-gemini` | [`packages/providers/models/gemini`](./packages/providers/models/gemini/) | Google Gemini models |
+| `@ainetwork/adk-provider-memory-mongodb` | [`packages/providers/memory/mongodb`](./packages/providers/memory/mongodb/) | Persistent memory in MongoDB |
+| `@ainetwork/adk-provider-memory-inmemory` | [`packages/providers/memory/inmemory`](./packages/providers/memory/inmemory/) | Non-persistent in-memory store for agent state and conversation history |
+| `@ainetwork/adk-provider-auth-m365` | [`packages/providers/auth/m365`](./packages/providers/auth/m365/) | Microsoft 365 (Entra ID) token authentication |
+| `@ainetwork/adk-provider-auth-google` | [`packages/providers/auth/google`](./packages/providers/auth/google/) | Google identity token authentication |
+| `@ainetwork/adk-provider-auth-firebase` | [`packages/providers/auth/firebase`](./packages/providers/auth/firebase/) | Firebase authentication |
+| `@ainetwork/adk-provider-auth-next` | [`packages/providers/auth/next`](./packages/providers/auth/next/) | Verifies NextAuth (HS256) session JWTs issued by a Next.js frontend |
+| `@ainetwork/adk-provider-authz-mongodb` | [`packages/providers/authz/mongodb`](./packages/providers/authz/mongodb/) | MongoDB-backed authorization (RBAC) |
 
-- **Multi-Protocol Support**: Integrate with MCP servers and A2A agents
-- **Modular Architecture**: Flexible module system for models, memory, MCP, and A2A
-- **Multiple AI Models**: Support for OpenAI and Gemini with easy extensibility
-- **Thread Management**: Built-in memory module for conversation history
-- **Extensible Artifact Layer**: Optional artifact module for file storage/download workflows
-- **Intent System**: Single/multi-intent triggering with intelligent response aggregation
-- **Workflow Management**: Built-in workflow storage and execution with display query support
-- **Document System**: First-class, mutable documents with slot-filling, faceted labels, and AI-generated advice
-- **Dual Build System**: Supports both ESM and CJS formats for maximum compatibility
-- **Structured Logging**: Winston-based logging system with service-specific loggers
-- **TypeScript First**: Built with strict TypeScript configuration
+## 0.9.0 beta
 
-## Installation
+The 0.9 line is in beta: install with the `beta` dist-tag (`pnpm add @ainetwork/adk@beta @ainetwork/adk-provider-memory-mongodb@beta`) or pin exact versions such as `0.9.0-beta.0`. A range like `^0.9.0` does not match prereleases.
 
-#### **npm**
-```bash
-npm install @ainetwork/adk
-```
-#### **pnpm**
-```bash
-pnpm add @ainetwork/adk
-```
-
-### Requirements
-
-- Node.js >= 20
-- TypeScript >= 5.8
-
-## Getting Start
-
-To see how to use this package in your project, check out our comprehensive examples:
-
-👉 **[View Examples](https://github.com/ainetwork-ai/ain-adk-providers/tree/main/examples)**
-
-## Architecture
-
-### Core Components
-
-- **AINAgent** (`src/index.ts`): Main Express.js server class that orchestrates all modules
-- **DI Container** (`src/container/`): Dependency injection container for services and controllers
-- **ModelModule** (`src/modules/models/`): Manages AI model integrations with streaming support
-- **MCPModule** (`src/modules/mcp/`): Handles Model Context Protocol connections
-- **A2AModule** (`src/modules/a2a/`): Manages agent-to-agent communication
-- **MemoryModule** (`src/modules/memory/`): Provides threads, intents, and conversation history
-
-### Runtime Scope
-
-AIN-ADK currently assumes a single agent runtime per Node.js process. Create one `AINAgent` instance per process; running multiple `AINAgent` instances concurrently in the same process is not currently supported.
-
-### Module System
-
-The library uses a flexible module architecture:
-
-```typescript
-interface AINAgentModules {
-  authModule: AuthModule;      // Required - authentication handling
-  modelModule: ModelModule;    // Required - AI model integrations
-  memoryModule: MemoryModule;  // Required - thread/intent/workflow storage
-  artifactModule?: ArtifactModule; // Optional - artifact storage and download handling
-  // e.g. new ArtifactModule(new LocalDiskArtifactStore({ baseDir: "./artifacts" }),
-  //        (store from @ainetwork/adk-provider-artifact-localdisk)
-  //        { maxSizeBytes: 10_000_000, allowedMimeTypes: ["image/*", "application/pdf"] })
-  a2aModule?: A2AModule;       // Optional - agent-to-agent communication
-  mcpModule?: MCPModule;       // Optional - MCP server connections
-  toolModule?: ToolModule;     // Optional - in-process function tools (retrievers, file queries, ...)
-}
-```
-
-Each module can be independently configured and passed to the agent constructor.
-
-The `MemoryModule` exposes an optional `IDocumentMemory` (`getDocumentMemory()`). When the underlying memory implementation provides it, document storage and the `/api/document` endpoints are enabled; older implementations that omit it remain fully backward compatible.
-
-### Intent System
-
-An existing authenticated host can run the **full `AINAgent` query lifecycle**
-without starting another HTTP server:
-
-```typescript
-for await (const event of agent.query(
-  { type: ThreadType.CHAT, userId: verifiedUser.id, threadId },
-  { query: userMessage },
-)) {
-  // Forward ADK intent/fulfillment events to the host's existing transport.
-}
-```
-
-`query()` initializes the agent once and uses the same intent triggering,
-fulfillment, aggregation, and memory services as `/query/stream`. The host is
-responsible for authenticating the principal and authorizing the thread before
-calling this API. `onIntentFulfill` optionally binds matched intents to a host's
-controlled execution stream; returning `undefined` preserves built-in
-fulfillment. `onIntentFallback` continues to handle unmatched queries. These
-hooks do not replace the ADK query or memory lifecycle.
-
-The library supports flexible intent triggering modes:
-
-- **Multi-Intent Mode (Default)**: Decomposes complex queries into multiple subqueries and maps each to an intent
-- **Single-Intent Mode**: Identifies a single intent without query decomposition (set `DISABLE_MULTI_INTENTS=true`)
-- **Intelligent Aggregation**: LLM-based aggregation determines if multiple intent responses need unification
-- **Streaming Support**: Real-time response streaming with `thinking_process` events for progress visibility
-
-### Workflow System
-
-Built-in workflow management capabilities:
-
-- **Workflow Storage**: Save, retrieve, list, and delete workflows via MemoryModule
-- **Display Query Support**: Separate display query for workflow execution visualization
-- **Structured Execution**: Define workflows with tasks and response blocks
-- **RESTful API**: Complete workflow management through `/api/workflow-template` and `/api/user-workflow` endpoints
-
-### Document System
-
-Documents are first-class, **mutable** entities that hold the canonical result of a workflow or query as markdown. They are *referenced* from threads (via a `document` message part) rather than embedded, so manual edits are always reflected wherever the document is rendered. The system is enabled whenever the memory implementation provides an `IDocumentMemory` (`getDocumentMemory()`); it is optional and fully backward compatible.
-
-- **Document Storage**: CRUD via `IDocumentMemory` — `getDocument`, `createDocument`, `updateDocument`, `deleteDocument`, `listDocuments(userId?, filter?)`. Documents are versioned (`version` increments on every update) and track `editedManually`.
-- **Slots**: A document body may contain `{{slot:slotId}}` tokens backed by `DocumentSlot` entries. Each slot has a lifecycle status (`empty` → `running` → `resolved`/`failed`) and an optional `binding` to a workflow (with `executionVariables`) or a query. Slots are filled on demand and the resolved `DocumentFragment` (markdown + structured render blocks) is substituted at render time.
-- **Rendering**: `renderDocument(document)` (`src/utils/document-render.ts`) produces final markdown by substituting each slot token with its resolved fragment, falling back to a status placeholder for unresolved slots. Tokens with no matching slot are left untouched.
-- **Faceted Labels**: `labels` (e.g. `{ category: "logbook", workplaceId: "123", month: "2026-06" }`) provide schema-free grouping. The nesting/hierarchy order is chosen at query or render time, so any number of grouping levels is supported without schema changes. Listing supports subset-match filtering by `labels`, plus `workflowId`/`threadId`/`source`.
-- **Workflow Promotion**: When document memory is available, a user-workflow execution promotes its result into a first-class document and references it from the thread (instead of embedding the markdown inline).
-- **Rich Messages**: Thread message content supports `type: "rich"` with `MessagePart[]` mixing `TextPart` and `DocumentPart` (a `documentId` reference resolved client-side), alongside the legacy `text` form.
-
-### AI Document Advice
-
-The library can generate a short, operational AI **advice** from a document's rendered content:
-
-- **Streaming generation**: `DocumentAdviceService.generateAdviceStream` runs a single-turn streaming completion over the rendered document and emits `text_chunk` events over SSE.
-- **Caching**: On completion the advice is cached on `document.advice` (`{ content, generatedAt }`). The cache write persists only the advice metadata and does not bump the document version, avoiding lost updates against concurrent edits. Nothing is persisted on error or empty output.
-- **Prompt resolution**: A per-call `advicePrompt` (request body) takes precedence, then the agent-memory hook `getDocumentAdvicePrompt()`, then a built-in Korean default prompt.
-
-### Dependency Injection
-
-The library uses a DI Container pattern for managing services and controllers:
-
-```
-src/
-├── config/              # Global configuration
-│   ├── agent.ts         # Agent instance access
-│   ├── modules.ts       # Module registry (ModelModule, MemoryModule, etc.)
-│   ├── options.ts       # Options registry (onIntentFallback, etc.)
-│   └── manifest.ts      # Agent manifest
-├── container/           # DI Container
-│   ├── index.ts         # Main container with convenience methods
-│   ├── services.ts      # Service factory (QueryService, ThreadService, etc.)
-│   └── controllers.ts   # Controller factory (QueryController, etc.)
-```
-
-Benefits:
-- Centralized dependency management
-- Singleton instances for memory efficiency
-- Easy testing with mock injection
-- Clean separation between configuration and runtime objects
-
-### Protocol Support
-
-#### MCP (Model Context Protocol)
-- Connects to external MCP servers via stdio
-- Automatic tool discovery and execution
-- Supports multiple concurrent MCP servers
-- Protocol-specific tool wrapping as `IMCPTool`
-- Per-connector `requestTimeoutMs` override (in `MCPConfig`) for long-running tools; overrides the SDK's default 60s per-request timeout and uses `resetTimeoutOnProgress` so tools that stream progress notifications stay alive past the base timeout
-
-#### A2A (Agent-to-Agent)  
-- RESTful API for inter-agent communication
-- Streaming response support via SSE
-- Agent discovery via well-known endpoints (`.well-known/agent-card.json`)
-- Task delegation with thread context passing
-- Protocol version 0.3.0 support
-
-### Key Features
-
-- **Unified Tool Interface**: Protocol-agnostic `ConnectorTool` and `IAgentConnector` interfaces
-- **Streaming Support**: Dual implementation for streaming and non-streaming queries
-- **Optional Artifact Integration**: Pluggable artifact storage abstraction for future file workflows
-- **Intent System**: Single/multi-intent triggering with intelligent response aggregation
-- **Workflow Management**: Built-in workflow storage and execution with display query support
-- **Document System**: Mutable documents with on-demand slot-filling, faceted labels, and cached AI advice
-- **Service Layer**: Clean separation with controllers and services
-- **Type Safety**: Comprehensive TypeScript types with strict mode
-- **Error Handling**: Global error middleware with structured logging
-- **Authentication**: Required auth middleware via `AuthModule` interface
-- **Graceful Shutdown**: Proper cleanup of modules and connections
+-   The providers require `@ainetwork/adk` 0.9. Each provider declares a peer range on the SDK version released with it (`^0.9.0-beta.0` for the first beta).
+-   Model providers implement the 0.9 model interface: `generateMessages({ query, history?, systemPrompt? })`, `ModelFetchOptions.responseSchema` and `ModelFetchOptions.signal`. See the [Azure](./packages/providers/models/azure/README.md) and [Gemini](./packages/providers/models/gemini/README.md) READMEs.
+-   Azure needs an `apiVersion` that supports the `json_schema` response format.
+-   `memory-mongodb` and `authz-mongodb` depend on mongoose 9 (MongoDB driver 7), which requires Node.js 20.19.0 or higher. An application that uses mongoose itself must be on mongoose 9 as well.
+-   Router instructions customised in the memory store (`getSingleTriggerPrompt` / `getMultiTriggerPrompt`) should be reviewed against the SDK's [migration notes](./packages/adk/README.md#migrating-to-090-beta).
 
 ## Development
 
-### Scripts
+### Prerequisites
+
+-   [Node.js](https://nodejs.org/) 20 or higher (20.19.0 or higher for the MongoDB providers)
+-   [pnpm](https://pnpm.io/) 10 (pinned via `packageManager`)
+
+### Layout
+
+```
+packages/adk/                        @ainetwork/adk: src/, tests/
+packages/providers/<kind>/<name>/    @ainetwork/adk-provider-<kind>-<name>: index.ts, tests/
+packages/providers/tsconfig.json     base tsconfig every provider extends
+packages/providers/jest.config.cjs   one Jest config for every provider's tests/
+.changeset/                          release configuration and pending changesets
+```
+
+There is one lockfile, `pnpm-lock.yaml` at the root. Providers depend on the SDK with `workspace:^`, so they always build and test against the SDK in this checkout.
+
+### Commands
+
+Run from the repository root:
 
 ```bash
-# Install (this repo uses pnpm)
 pnpm install
-
-# Build
-pnpm build          # Build both ESM and CJS distributions (tsup)
-
-# Code quality
-pnpm biome          # Check code with Biome
-pnpm biome:write    # Check and auto-fix with Biome
-
-# Testing
-pnpm test           # Run Jest tests
-pnpm test path/to/file.test.ts
-
-# Clean
-pnpm clean          # Remove build artifacts
-
-# Release
-pnpm release        # release-it
+pnpm build            # Build every package with tsup; the SDK is built before the providers
+pnpm test             # SDK tests, then provider tests (Jest)
+pnpm test:adk         # SDK tests only
+pnpm test:providers   # Build the SDK, then provider tests only
+pnpm lint             # Biome check of packages/adk/src
+pnpm lint:write       # Check and auto-fix
+pnpm clean            # Remove build output
 ```
 
-## Logging System
+One package or one test file:
 
-The library uses Winston for structured logging with service-specific loggers:
-
-```typescript
-import { getLogger } from '@ainetwork/adk/utils/logger';
-
-// Get service-specific loggers
-const agentLogger = getLogger('agent');
-const mcpLogger = getLogger('mcp');
-const a2aLogger = getLogger('a2a');
-const modelLogger = getLogger('model');
-
-// Usage examples
-agentLogger.info('AINAgent started');
-mcpLogger.debug('Connected to MCP server');
-a2aLogger.warn('A2A connection timeout');
-modelLogger.error('Model API error');
+```bash
+pnpm --filter @ainetwork/adk test tests/path/to/file.test.ts
+pnpm test:providers packages/providers/models/azure
+pnpm --filter @ainetwork/adk-provider-model-azure... build   # the trailing ... also builds the SDK it depends on
 ```
 
-### Available Loggers
-- `agent`: Main agent operations (AINAgent)
-- `intent`: Non-streaming query processing and intent analysis (Intent)
-- `intentStream`: Streaming query processing (IntentStream)
-- `mcp`: MCP server connections and tool execution (MCPModule)
-- `a2a`: Agent-to-agent communication (A2AModule)
-- `model`: AI model interactions (Model)
-- `server`: A2A server operations (A2AServer)
+-   Providers import the SDK through its built output (`packages/adk/dist`). After changing SDK source, rebuild the SDK before building or testing a provider; `pnpm build` and `pnpm test:providers` do this. Building a single provider without the trailing `...` fails on a tree where the SDK has not been built.
+-   The provider packages are not linted yet: `pnpm lint` covers only the SDK.
+-   A husky pre-commit hook runs `pnpm lint`, `pnpm build` and `pnpm test`.
 
-### Log Levels
-- `error`: Error conditions
-- `warn`: Warning conditions  
-- `info`: Informational messages (default)
-- `debug`: Debug-level messages
+### Adding a provider package
 
-## API Endpoints
+A provider lives in `packages/providers/<kind>/<name>`, where `<kind>` is `models`, `memory`, `auth` or `authz`. The workspace picks up any folder at that depth; no root configuration changes.
 
-### Standard Endpoints
-- `GET /` - Welcome message and health check
-- `POST /query` - Process queries (non-streaming)
-  - Request:
-    - Legacy: `{ message: string, threadId?: string, type?: string, workflowId?: string, title?: string, displayMessage?: string }`
-    - Structured: `{ input: { parts: [...] }, threadId?: string, type?: string, workflowId?: string, title?: string, displayMessage?: string }`
-  - Response: `{ threadId: string, message?: { messageId, role, schemaVersion, parts, timestamp, metadata? }, content: string }`
-    - `message` is the canonical multipart response message
-    - `content` is kept as a text-only compatibility field derived from the text parts in `message`
-- `POST /query/stream` - Process queries with streaming (SSE)
-  - Request:
-    - Legacy: `{ message: string, threadId?: string, type?: string, workflowId?: string, title?: string, displayMessage?: string }`
-    - Structured: `{ input: { parts: [...] }, threadId?: string, type?: string, workflowId?: string, title?: string, displayMessage?: string }`
-  - Response: Server-Sent Events stream with event types:
-    - `message_start`: Canonical response message has started
-    - `part_delta`: Incremental canonical message-part delta
-    - `message_complete`: Canonical response message is complete
-    - `text_chunk`: Incremental text response
-    - `task_output`: Workflow task output chunk
-    - `task_result`: Workflow task completion status
-    - `thread_id`: Thread metadata
-    - `document_id`: Document/slot reference (`{ documentId, slotId }`) for slot-fill streams
-    - `thinking_process`: Thinking/reasoning steps
-    - `collection_name`: Collection metadata emitted by integrations
-    - `error`: Error message
-    - `text_chunk` is currently kept as a compatibility event alongside the newer canonical message events
+1.  **Copy the closest existing provider** of the same kind (for example `packages/providers/models/azure`) and keep `package.json`, `tsconfig.json`, `tsup.config.ts`, `index.ts` and `tests/`.
+2.  **Edit `package.json`:**
+    -   `name`: `@ainetwork/adk-provider-<kind>-<name>`, with the kind in the singular for models (`adk-provider-model-<name>`).
+    -   `version`: the version the other packages currently have. All packages share one version.
+    -   Set `description`, and `directory` in `repository` and `homepage` to the new folder.
+    -   Keep `files` (`dist`, `README.md`, `LICENSE`), the `exports` map, `publishConfig.access: "public"`, and `@ainetwork/adk` as `workspace:^` in both `peerDependencies` and `devDependencies`.
+    -   Replace `dependencies` with what the new provider needs.
+3.  **Implement the module** in `index.ts` against the SDK's interfaces:
 
-### Agent Management
-- `GET /api/threads` - List user threads (userId from auth)
-- `GET /api/threads/:id` - Get thread details
-- `POST /api/threads/pin/:id` - Update thread pin state
-- `POST /api/threads/delete/:id` - Delete thread
-- `GET /api/model` - Get model list
-- `GET /api/agent/a2a` - Get A2A connectors
-- `GET /api/intent` - List all intents
-- `POST /api/intent/save` - Save intent
-- `POST /api/intent/delete/:id` - Delete intent
-- `GET /api/workflow-template` - List all workflow templates
-- `GET /api/workflow-template/:id` - Get workflow template details
-- `POST /api/workflow-template` - Create workflow template
-- `POST /api/workflow-template/update/:id` - Update workflow template
-- `POST /api/workflow-template/delete/:id` - Delete workflow template
-- `POST /api/workflow-template/:id/run/stream` - Run a workflow template with streaming (SSE); persists nothing — no thread, no document
-  - Body: `{ executionVariables?: Record<string, string> }`
-- `GET /api/user-workflow` - List user workflows
-- `GET /api/user-workflow/:id` - Get user workflow details
-- `POST /api/user-workflow` - Create user workflow
-- `POST /api/user-workflow/:id/execute` - Execute user workflow (non-streaming)
-- `POST /api/user-workflow/:id/execute/stream` - Execute user workflow with streaming (SSE)
-- `POST /api/user-workflow/update/:id` - Update user workflow
-- `POST /api/user-workflow/delete/:id` - Delete user workflow
+    | Kind | Implements | Reference |
+    | --- | --- | --- |
+    | `models` | `BaseModel` (`@ainetwork/adk/modules`) | [`models/azure`](./packages/providers/models/azure/) |
+    | `memory` | `IMemory` and the per-domain memory interfaces | [`memory/inmemory`](./packages/providers/memory/inmemory/) |
+    | `auth` | `AuthModule` (`@ainetwork/adk/modules`) | [`auth/next`](./packages/providers/auth/next/) |
+    | `authz` | `AuthzConfig` (`@ainetwork/adk/types/authz`) | [`authz/mongodb`](./packages/providers/authz/mongodb/) |
 
-### Document Endpoints (when the memory module provides `IDocumentMemory`)
-- `GET /api/document` - List documents (filterable by `workflowId`, `threadId`, `source`, and subset-match `labels[...]`)
-- `GET /api/document/:id` - Get document details
-- `POST /api/document` - Create a document (`source: MANUAL`)
-- `POST /api/document/:id/slots/:slotId/fill` - Fill a slot via its bound workflow/query (non-streaming)
-- `POST /api/document/:id/slots/:slotId/fill/stream` - Fill a slot with streaming (SSE)
-  - Body: `{ workflowId?: string, executionVariables?: Record<string, string> }`
-- `POST /api/document/:id/advice/stream` - Generate AI advice with streaming (SSE)
-  - Body: `{ advicePrompt?: string }` (optional per-call prompt override)
-- `POST /api/document/update/:id` - Update document (`title`/`content`/`slots`/`labels`; marks `editedManually`)
-- `POST /api/document/delete/:id` - Delete document
+4.  **Add tests** as `tests/*.test.ts`. The shared Jest config finds them; no per-package Jest config is needed.
+5.  **Write a `README.md`** in the package folder and copy the root `LICENSE` next to it. Both are published with the package.
+6.  **Install, build and test:**
 
-### A2A Server Endpoints (when `manifest.url` is configured)
-- `GET /.well-known/agent.json` - Agent discovery endpoint (A2A ~v0.2.0)
-- `GET /.well-known/agent-card.json` - Agent discovery endpoint (A2A v0.3.0~)
-  - Returns `AgentCard` with capabilities and supported modes
-- `POST /a2a` - A2A communication endpoint
-  - Uses the `@a2a-js/sdk` JSON-RPC transport
-  - Supports JSON-RPC responses and SDK-managed SSE streaming responses
-  - A2A `contextId` is treated as the AIN-ADK thread ID
+    ```bash
+    pnpm install
+    pnpm --filter @ainetwork/adk-provider-<kind>-<name>... build
+    pnpm test:providers packages/providers/<kind>/<name>
+    ```
 
-## Build System
+7.  **Add the package to the table** under [Packages](#packages).
+8.  **Add a changeset** (`pnpm changeset`, bump type `minor`) that selects the new package. The fixed group in `.changeset/config.json` matches `@ainetwork/*`, so the package joins the shared version without a configuration change. Its first publish creates a new package on npm, which needs permission to create packages in the `@ainetwork` scope.
 
-The project supports dual build output:
+## Releasing
 
-- **ESM** (`dist/esm/`): ES Module format with `{"type": "module"}`
-- **CJS** (`dist/cjs/`): CommonJS format with `{"type": "commonjs"}`
+All published packages are versioned and published together: they form one [Changesets](https://github.com/changesets/changesets) `fixed` group ([`.changeset/config.json`](./.changeset/config.json)) and always share one version. Releases are run by hand from `main`; there is no release automation.
 
-## Error Handling
+| Step | Command | What it does |
+| --- | --- | --- |
+| Record a change | `pnpm changeset` | Writes a changeset file under `.changeset/`; committed with the change |
+| Version | `pnpm version-packages` | Consumes the pending changesets: bumps every package, writes the changelogs, updates the lockfile |
+| Publish | `pnpm release` | Builds, then publishes every version that is not on npm yet and creates the git tags |
 
-The library includes comprehensive error handling:
-- Global error middleware for uncaught errors
-- Custom `AinHttpError` class for HTTP-specific errors
-- Service-specific error logging with structured context
-- Graceful handling of:
-  - MCP server connection failures
-  - A2A agent communication errors  
-  - Model API failures (rate limits, timeouts)
-  - Tool execution errors
-  - Invalid requests
-  - Streaming errors with proper cleanup
+### Changesets
 
-All errors are logged with appropriate context for debugging.
+Every user-facing change to a published package (a fix, a feature, a breaking change) adds a changeset in the same pull request:
 
-## Authentication
-
-The library requires an authentication module:
-
-```typescript
-import { AuthModule } from '@ainetwork/adk/modules';
-import type { AuthResponse } from '@ainetwork/adk/types/auth';
-
-class MyAuth extends AuthModule {
-  async authenticate(req: Request, res: Response): Promise<AuthResponse> {
-    // Implement your auth logic
-    return { isAuthenticated: true, userId: 'user-123' };
-  }
-}
-
-const agent = new AINAgent(manifest, {
-  authModule: new MyAuth(),
-  modelModule,
-  memoryModule,
-});
+```bash
+pnpm changeset            # pick the packages and the bump type, write a summary for the changelog
 ```
 
-## Contributing
+-   Changes that do not ship (tests, tooling, repository docs) need no changeset.
+-   **Bump types while the version is 0.x:** `patch` for fixes, `minor` for features and for breaking changes. Do not pick `major`: it moves every package to 1.0.0.
+-   Because the packages are fixed, the highest bump among the pending changesets applies to all of them.
+-   `pnpm changeset status --verbose` shows what the next version would be.
 
-1. Follow the established code conventions (tabs, double quotes)
-2. Use TypeScript strict mode
-3. Add appropriate service-specific logging
-4. Run `pnpm biome:write` and `pnpm test` before submitting
-5. Maintain the modular architecture
-6. Update JSDoc comments when changing function signatures
-7. Add streaming support when implementing new query handlers
+### Before publishing
+
+-   Be on `main`, up to date with `origin/main`, with a clean working tree. `changeset publish` does not check any of this itself.
+-   Be logged in to npm (`npm whoami`) with publish rights on every `@ainetwork/adk*` package.
+-   With two-factor authentication, pass a one-time code: `pnpm release --otp 123456`.
+-   `pnpm changeset publish-plan` lists what would be published, and under which dist-tag, without publishing.
+
+### Beta releases (prerelease mode)
+
+The repository is in prerelease mode with the tag `beta` ([`.changeset/pre.json`](./.changeset/pre.json)). Versions are `0.9.0-beta.N` and are published under the npm dist-tag `beta`, so `latest` keeps pointing at the last stable release.
+
+**First beta.** The manifests already carry `0.9.0-beta.0`, which is not on npm yet, so there is nothing to version:
+
+```bash
+pnpm release              # build, then publish every package under the beta tag
+git push --follow-tags    # push the release tags
+```
+
+**Each later beta**, once one or more changesets are on `main`:
+
+```bash
+git switch -c chore/release
+pnpm version-packages     # every package to the next beta (0.9.0-beta.1, ...), changelogs, lockfile
+git add -A && git commit -m "chore(release): version packages"
+# open a pull request and merge it, then on an up-to-date main:
+pnpm release
+git push --follow-tags
+```
+
+-   Use `pnpm version-packages`, not `pnpm version`: `version` is a built-in pnpm command and does not run the script.
+-   In prerelease mode the consumed changesets move to `.changeset/pre/`; commit them. They become the changelog of the final release.
+-   If a publish fails part-way, fix the cause and run `pnpm release` again: it publishes only the versions missing from npm.
+-   The first beta has no changelog entry; changelogs start with the first versioned release.
+
+### Leaving prerelease mode (0.9.0)
+
+```bash
+git switch -c chore/release
+pnpm changeset pre exit   # mark the end of prerelease mode in .changeset/pre.json
+pnpm version-packages     # every package to 0.9.0; the beta changesets are folded into the changelog
+git add -A && git commit -m "chore(release): version packages"
+# open a pull request and merge it, then on an up-to-date main:
+pnpm release              # publishes 0.9.0 under latest
+git push --follow-tags
+```
+
+To start the next beta line later, run `pnpm changeset pre enter beta` and commit `.changeset/pre.json`.
+
+After 0.9.0 is released the `beta` dist-tag keeps pointing at the last beta until the next beta is published. `npm dist-tag rm <package> beta` removes it, per package.
+
+### Tags
+
+`changeset publish` creates one annotated git tag per package and release, named `<package>@<version>` (for example `@ainetwork/adk@0.9.0-beta.0`). It does not commit or push. Releases up to 0.8.x are tagged with the bare version (`0.8.10`).
+
+### The 0.8.x line
+
+0.8.x is maintained outside this release flow, with the tooling it was released with:
+
+-   the SDK on the `0.8.x` branch of this repository (release-it);
+-   the providers on the `0.8.x` branch of [`ain-adk-providers`](https://github.com/ainetwork-ai/ain-adk-providers) (lerna), where they lived before 0.9.
+
+Both publish under `latest` by default. Once 0.9.0 is on `latest`, a later 0.8 patch must be published under another dist-tag (release-it: `--npm.tag=<tag>`; lerna: `--dist-tag <tag>`), or it takes `latest` back from 0.9.
 
 ## License
 

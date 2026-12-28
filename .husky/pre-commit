@@ -3,20 +3,20 @@
 echo "🔍 Running pre-commit checks..."
 
 echo "📋 Checking code formatting and linting..."
-if ! npm run biome; then
+if ! pnpm lint; then
   echo "❌ Code formatting/linting failed!"
-  echo "PLEASE RUN: npm run biome:write"
+  echo "PLEASE RUN: pnpm lint:write"
   exit 1
 fi
 
-echo "🔨 Building project..."
-if ! npm run build; then
+echo "🔨 Building all packages..."
+if ! pnpm build; then
   echo "❌ Build failed! Please fix the build errors and try again."
   exit 1
 fi
 
 echo "🧪 Running tests..."
-if ! npm test; then
+if ! pnpm test; then
   echo "❌ Tests failed! Please fix the failing tests and try again."
   exit 1
 fi
