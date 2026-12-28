@@ -1,0 +1,4 @@
+packages:
+  - "packages/adk"
+  - "packages/providers/*/*"
+  - "examples/*"

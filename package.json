@@ -1,0 +1,26 @@
+{
+  "name": "ain-adk-monorepo",
+  "private": true,
+  "packageManager": "pnpm@10.33.0",
+  "description": "AI Network Agent Development Kit and its provider packages",
+  "repository": "git@github.com:ainetwork-ai/ain-adk.git",
+  "author": "AI Network (https://ainetwork.ai)",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "pnpm -r run build",
+    "clean": "pnpm -r run clean",
+    "test": "pnpm test:adk && pnpm test:providers",
+    "test:adk": "pnpm --filter @ainetwork/adk test",
+    "test:providers": "jest -c packages/providers/jest.config.cjs"
+  },
+  "devDependencies": {
+    "@types/jest": "^30.0.0",
+    "jest": "^30.5.2",
+    "ts-jest": "^29.4.15",
+    "tsup": "^8.5.1",
+    "typescript": "^5.9.3"
+  }
+}

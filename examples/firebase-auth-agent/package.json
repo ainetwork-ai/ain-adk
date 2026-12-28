@@ -6,10 +6,11 @@
   "main": "index.js",
   "license": "MIT",
   "dependencies": {
-    "@ainetwork/adk-provider-auth-firebase": "*",
-    "@ainetwork/adk-provider-memory-inmemory": "*",
-    "@ainetwork/adk-provider-model-azure": "*",
-    "@ainetwork/adk-provider-model-gemini": "*",
+    "@ainetwork/adk": "workspace:*",
+    "@ainetwork/adk-provider-auth-firebase": "workspace:*",
+    "@ainetwork/adk-provider-memory-inmemory": "workspace:*",
+    "@ainetwork/adk-provider-model-azure": "workspace:*",
+    "@ainetwork/adk-provider-model-gemini": "workspace:*",
     "@modelcontextprotocol/sdk": "^1.32.3"
   },
   "devDependencies": {

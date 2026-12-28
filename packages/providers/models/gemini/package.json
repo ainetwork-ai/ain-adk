@@ -24,9 +24,10 @@
     "@google/genai": "^1.52.0"
   },
   "peerDependencies": {
-    "@ainetwork/adk": "^0.9.0-beta.0"
+    "@ainetwork/adk": "workspace:^"
   },
   "devDependencies": {
+    "@ainetwork/adk": "workspace:^",
     "typescript": "^5.9.3"
   },
   "license": "MIT",
