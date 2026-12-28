@@ -63,44 +63,84 @@ const waitFor = async (check: () => boolean, ms = 2000) => {
 	}
 };
 
+/** Resolves on the first response chunk containing `marker`, then destroys the request. */
+function disconnectAfter(port: number, marker: string) {
+	const req = post(port);
+	req.on("error", () => {});
+	return new Promise<void>((resolve) => {
+		req.on("response", (res) => {
+			res.on("data", (data: Buffer) => {
+				if (data.toString().includes(marker)) {
+					req.destroy();
+					resolve();
+				}
+			});
+		});
+	});
+}
+
+/** A promise opened by hand, so the generator waits on the test, not on a timer. */
+/** Counts writes the server attempts on a response that is already closed. */
+function countWritesAfterClose() {
+	const counter = { count: 0 };
+	const original = http.ServerResponse.prototype.write;
+	jest
+		.spyOn(http.ServerResponse.prototype, "write")
+		.mockImplementation(function (this: http.ServerResponse, ...args) {
+			if (this.destroyed || this.writableEnded) counter.count++;
+			return (original as (...a: unknown[]) => boolean).apply(this, args);
+		});
+	return counter;
+}
+
+function gate() {
+	let open!: () => void;
+	const opened = new Promise<void>((r) => {
+		open = r;
+	});
+	return { open, opened };
+}
+
 describe("streamEventsToSSE over HTTP", () => {
-	it("aborts the signal and stops the generator when the client disconnects", async () => {
+	const unhandled: unknown[] = [];
+	const onUnhandled = (reason: unknown) => unhandled.push(reason);
+	beforeEach(() => {
+		unhandled.length = 0;
+		process.on("unhandledRejection", onUnhandled);
+	});
+	afterEach(() => {
+		process.off("unhandledRejection", onUnhandled);
+	});
+
+	it("stopOnDisconnect: aborts the signal and stops the generator when the client disconnects", async () => {
 		let signal: AbortSignal | undefined;
 		let stopped = false;
 		let yieldedAfterDisconnect = false;
-		const port = await serve(async (s) => {
-			signal = s;
-			return (async function* () {
-				try {
-					yield chunk("first");
-					// Waits for the client to go away (or gives up after 2s).
-					await new Promise<void>((r) => {
-						const timer = setTimeout(r, 2000);
-						s.addEventListener("abort", () => {
-							clearTimeout(timer);
-							r();
+		const port = await serve(
+			async (s) => {
+				signal = s;
+				return (async function* () {
+					try {
+						yield chunk("first");
+						// Waits for the client to go away (or gives up after 2s).
+						await new Promise<void>((r) => {
+							const timer = setTimeout(r, 2000);
+							s.addEventListener("abort", () => {
+								clearTimeout(timer);
+								r();
+							});
 						});
-					});
-					yieldedAfterDisconnect = true;
-					yield chunk("second");
-				} finally {
-					stopped = true;
-				}
-			})();
-		});
-
-		const req = post(port);
-		req.on("error", () => {});
-		await new Promise<void>((resolve) => {
-			req.on("response", (res) => {
-				res.on("data", (data: Buffer) => {
-					if (data.toString().includes("first")) {
-						req.destroy();
-						resolve();
+						yieldedAfterDisconnect = true;
+						yield chunk("second");
+					} finally {
+						stopped = true;
 					}
-				});
-			});
-		});
+				})();
+			},
+			{ stopOnDisconnect: true },
+		);
+
+		await disconnectAfter(port, "first");
 
 		await waitFor(() => stopped);
 		expect(signal?.aborted).toBe(true);
@@ -108,7 +148,118 @@ describe("streamEventsToSSE over HTTP", () => {
 		expect(yieldedAfterDisconnect).toBe(true);
 	});
 
-	it("does not abort a stream that completes normally", async () => {
+	it("default: keeps running to completion when the client disconnects, without writing to the closed response", async () => {
+		const error = jest
+			.spyOn(loggers.intentStream, "error")
+			.mockReturnValue(loggers.intentStream);
+		const info = loggers.intentStream.info as jest.Mock;
+		const writesAfterClose = countWritesAfterClose();
+		const onComplete = jest.fn();
+		const onThinkingProcess = jest.fn();
+		const closed = gate();
+		let signal: AbortSignal | undefined;
+		let finished = false;
+		const port = await serve(
+			async (s) => {
+				signal = s;
+				return (async function* () {
+					yield chunk("first");
+					await closed.opened;
+					yield chunk("second");
+					yield {
+						event: "thinking_process",
+						data: { title: "late", description: "" },
+					} as StreamEvent;
+					yield chunk("third");
+					finished = true;
+				})();
+			},
+			{ threadId: "t1", onComplete, onThinkingProcess },
+		);
+
+		await disconnectAfter(port, "first");
+		// Let the server see the disconnect before the generator moves on.
+		await waitFor(() =>
+			info.mock.calls.some(([m]) => String(m).includes("client connection closed")),
+		);
+		closed.open();
+
+		await waitFor(() => onComplete.mock.calls.length > 0);
+		expect(finished).toBe(true);
+		expect(signal?.aborted).toBe(false);
+		expect(onThinkingProcess).toHaveBeenCalledWith("t1", {
+			title: "late",
+			description: "",
+		});
+		expect(onComplete).toHaveBeenCalledTimes(1);
+		expect(error).not.toHaveBeenCalled();
+		expect(writesAfterClose.count).toBe(0);
+		expect(unhandled).toEqual([]);
+	});
+
+	it("default: a slot-fill shaped run ends resolved after a mid-stream disconnect", async () => {
+		const info = loggers.intentStream.info as jest.Mock;
+		const closed = gate();
+		const slot = { status: "pending" };
+		const port = await serve(async () =>
+			(async function* () {
+				slot.status = "running";
+				yield chunk("step-1");
+				await closed.opened;
+				yield chunk("step-2");
+				yield chunk("step-3");
+				slot.status = "resolved";
+			})(),
+		);
+
+		await disconnectAfter(port, "step-1");
+		await waitFor(() =>
+			info.mock.calls.some(([m]) => String(m).includes("client connection closed")),
+		);
+		expect(slot.status).toBe("running");
+		closed.open();
+
+		await waitFor(() => slot.status === "resolved");
+		expect(slot.status).toBe("resolved");
+	});
+
+	it("default: an error after the client left is logged but not written to the closed response", async () => {
+		const error = jest
+			.spyOn(loggers.intentStream, "error")
+			.mockReturnValue(loggers.intentStream);
+		const info = loggers.intentStream.info as jest.Mock;
+		const writesAfterClose = countWritesAfterClose();
+		const closed = gate();
+		const port = await serve(async () =>
+			(async function* () {
+				yield chunk("first");
+				await closed.opened;
+				throw new Error("boom");
+			})(),
+		);
+
+		await disconnectAfter(port, "first");
+		await waitFor(() =>
+			info.mock.calls.some(([m]) => String(m).includes("client connection closed")),
+		);
+		closed.open();
+
+		await waitFor(() => error.mock.calls.length > 0);
+		expect(error).toHaveBeenCalledTimes(1);
+		expect(error).toHaveBeenCalledWith(
+			"test failed",
+			expect.objectContaining({ error: "boom" }),
+		);
+		// Let the catch/finally run after the log line.
+		await new Promise((r) => setImmediate(r));
+		expect(writesAfterClose.count).toBe(0);
+		expect(unhandled).toEqual([]);
+	});
+
+	it.each([
+		["default", {}],
+		["stopOnDisconnect", { stopOnDisconnect: true }],
+	])("does not abort a stream that completes normally (%s)", async (_label, extra) => {
 		let signal: AbortSignal | undefined;
 		const port = await serve(async (s) => {
 			signal = s;
@@ -117,7 +268,7 @@ describe("streamEventsToSSE over HTTP", () => {
 				await new Promise((r) => setTimeout(r, 50));
 				yield chunk("b");
 			})();
-		});
+		}, extra);
 
 		const body = await new Promise<string>((resolve) => {
 			post(port).on("response", (res) => {

@@ -68,6 +68,9 @@ export class QueryController {
 		await streamEventsToSSE(req, res, {
 			logLabel: "query stream",
 			userId,
+			// Chat only: a client that leaves cancels the answer. Persisted runs
+			// (workflows, slot fill) use the default and finish.
+			stopOnDisconnect: true,
 			// A follow-up turn gets no thread_id event; seed it so thinking is stored.
 			threadId,
 			setup: async (signal) =>
