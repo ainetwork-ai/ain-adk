@@ -6,6 +6,10 @@ import {
 	type TriggeredIntent,
 } from "@/types/memory";
 import { loggers } from "@/utils/logger";
+import {
+	clipArtifactPreviews,
+	isCanonicalMessageObject,
+} from "@/utils/message";
 import { toModelHistory } from "@/utils/model-context";
 import triggerPrompt, { INTENT_ROUTING_SCHEMA } from "../prompts/trigger";
 
@@ -77,8 +81,19 @@ export class IntentTriggerService {
 			.map((intent) => `- ${intent.name}: ${intent.description}`)
 			.join("\n");
 
-		// No turn: attached-document bodies never reach routing.
-		const threadMessages = toModelHistory(thread)
+		// No turn: attached-document bodies never reach routing, and earlier
+		// files show only the head of their extracted text.
+		// ponytail: a message stored with `metadata.query` (displayQuery set)
+		// keeps its full text; clip at save time if that shows up in cost.
+		const routingThread = thread && {
+			...thread,
+			messages: thread.messages.map((m) =>
+				isCanonicalMessageObject(m)
+					? { ...m, parts: clipArtifactPreviews(m.parts) }
+					: m,
+			),
+		};
+		const threadMessages = toModelHistory(routingThread)
 			.map(({ role, text }) => {
 				const label =
 					role === MessageRole.USER

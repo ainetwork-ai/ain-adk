@@ -208,7 +208,7 @@ describe("QueryService structured input", () => {
 		parts: [{ kind: "text" as const, text: "이 그림 설명해줘" }, artifact],
 	};
 
-	function buildQuery(piiService?: unknown) {
+	function buildQuery(piiService?: unknown, routed: string[] = []) {
 		const final = createModelInputMessage({ text: "답", role: MessageRole.MODEL });
 		const addMessagesToThread = jest.fn(async () => undefined);
 		let turn: TurnContext | undefined;
@@ -231,14 +231,21 @@ describe("QueryService structured input", () => {
 				}),
 			} as unknown as MemoryModule,
 			{
-				intentTriggering: async (query: string) => ({
-					intents: [{ subquery: query }],
-				}),
+				intentTriggering: async (query: string) => {
+					routed.push(query);
+					return { intents: [{ subquery: query }] };
+				},
 			} as unknown as IntentTriggerService,
 			{ intentFulfill } as unknown as IntentFulfillService,
 			piiService as never,
 		);
-		return { service, final, addMessagesToThread, getTurn: () => turn };
+		return {
+			service,
+			final,
+			addMessagesToThread,
+			intentFulfill,
+			getTurn: () => turn,
+		};
 	}
 
 	const run = (ctx: ReturnType<typeof buildQuery>) =>
@@ -265,6 +272,35 @@ describe("QueryService structured input", () => {
 			]
 		)[2];
 		expect(user).toMatchObject({ role: MessageRole.USER, parts: input.parts });
+	});
+
+	it("routes on the head of a file's extracted text, fulfills with all of it", async () => {
+		const routed: string[] = [];
+		const ctx = buildQuery(undefined, routed);
+		const previewText = `${"가".repeat(500)}${"끝".repeat(1500)}`;
+		const parts = [input.parts[0], { ...artifact, previewText }];
+		const query = `이 그림 설명해줘\n${previewText}`;
+
+		await drain(
+			ctx.service.handleQuery(
+				{ type: ThreadType.CHAT, userId: "u1", threadId: "t1" },
+				{ input: { parts }, query },
+			),
+		);
+
+		expect(routed).toHaveLength(1);
+		expect(routed[0]).toContain("가".repeat(500));
+		expect(routed[0]).not.toContain("끝");
+		const [intents, , fulfillQuery, turn] = ctx.intentFulfill.mock
+			.calls[0] as unknown as [
+			{ subquery: string }[],
+			unknown,
+			string,
+			TurnContext,
+		];
+		expect(intents[0].subquery).toBe(query);
+		expect(fulfillQuery).toBe(query);
+		expect(turn.input?.parts[1]).toMatchObject({ previewText });
 	});
 
 	it("drops the artifact loader in MASK mode: native bytes cannot be masked", async () => {

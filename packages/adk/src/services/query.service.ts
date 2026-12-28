@@ -23,10 +23,12 @@ import type { StreamEvent } from "@/types/stream";
 import { renderAttachedDocuments } from "@/utils/attached-documents.js";
 import { loggers } from "@/utils/logger.js";
 import {
+	clipArtifactPreviews,
 	createMessageFromQueryInput,
 	createModelInputMessage,
 	createModelInputMessageFromQueryInput,
 	normalizeThreadObject,
+	serializeMessageForModelFallback,
 	serializePartForModelFallback,
 } from "@/utils/message";
 import { updateRequestContext } from "@/utils/request-context.js";
@@ -276,6 +278,18 @@ export class QueryService {
 			}
 		}
 
+		// Routing and the title see only the head of each attached file's
+		// extracted text; fulfillment below gets the full query.
+		const clippedParts = input && clipArtifactPreviews(input.parts);
+		const routingQuery =
+			input && clippedParts?.some((part, i) => part !== input?.parts[i])
+				? serializeMessageForModelFallback(
+						createModelInputMessageFromQueryInput({
+							input: { parts: clippedParts },
+						}),
+					)
+				: query;
+
 		// 1. Load or create thread
 		let threadId = threadMetadata.threadId;
 		let thread: ThreadObject | undefined;
@@ -314,8 +328,12 @@ export class QueryService {
 						: isA2A
 							? // Nobody reads a peer agent's thread title; don't spend a model call on it.
 								query.slice(0, 50)
-							: this.generateTitle(query, options, signal),
-					this.intentTriggerService.intentTriggering(query, undefined, signal),
+							: this.generateTitle(routingQuery, options, signal),
+					this.intentTriggerService.intentTriggering(
+						routingQuery,
+						undefined,
+						signal,
+					),
 				]),
 			);
 			if (!started) return;
@@ -338,10 +356,14 @@ export class QueryService {
 
 		// 2. intent triggering (already done above for a new thread)
 		triggerResult ??= await untilAbort(
-			this.intentTriggerService.intentTriggering(query, thread, signal),
+			this.intentTriggerService.intentTriggering(routingQuery, thread, signal),
 		);
 		if (!triggerResult) return;
-		const { intents: triggeredIntents } = triggerResult;
+		// The router echoes its (clipped) question as subquery; workflows and
+		// hooks read the file text from there, so hand them the full query.
+		const triggeredIntents = triggerResult.intents.map((t) =>
+			t.subquery === routingQuery ? { ...t, subquery: query } : t,
+		);
 		loggers.intent.debug("Triggered intents", {
 			// subqueries may carry whole attached files
 			triggeredIntents: triggeredIntents.map((t) => ({

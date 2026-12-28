@@ -247,4 +247,43 @@ describe("IntentTriggerService", () => {
 		const result = await service.intentTriggering(query, undefined);
 		expect(Object.keys(result)).toEqual(["intents"]);
 	});
+
+	it("shows routing only the head of an earlier file's extracted text", async () => {
+		const { service, generateMessages } = setup(routed("a"), "multi");
+		const thread = {
+			type: ThreadType.CHAT,
+			userId: "u",
+			threadId: "t",
+			title: "",
+			messages: [
+				{
+					schemaVersion: 2,
+					messageId: "m1",
+					role: MessageRole.USER,
+					timestamp: 1,
+					parts: [
+						{ kind: "text", text: "이 파일 봐줘" },
+						{
+							kind: "artifact",
+							artifactId: "art-1",
+							name: "보고서.docx",
+							previewText: `${"가".repeat(500)}${"끝".repeat(1500)}`,
+						},
+					],
+				},
+			],
+		} as unknown as ThreadObject;
+
+		await service.intentTriggering(query, thread);
+
+		const [{ query: prompt }] = generateMessages.mock.calls[0] as unknown as [
+			{ query: string },
+		];
+		expect(prompt).toContain("보고서.docx");
+		expect(prompt).toContain("가".repeat(500));
+		expect(prompt).not.toContain("끝");
+		expect(thread.messages[0]).toMatchObject({
+			parts: [{}, { previewText: expect.stringContaining("끝") }],
+		});
+	});
 });

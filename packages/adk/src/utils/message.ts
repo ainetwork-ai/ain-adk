@@ -520,3 +520,25 @@ export function extractTextContent(message: MessageObject): string {
 		.filter((value) => value.trim() !== "")
 		.join("\n");
 }
+
+/** Max characters of a file's extracted text shown to intent routing and titles. */
+export const ROUTING_PREVIEW_MAX_CHARS = 500;
+
+/**
+ * Cuts each artifact part's extracted text to its head. Routing and titles
+ * need to know what a file is, not all of it; fulfillment gets the full text.
+ * Untouched parts are returned as the same object.
+ */
+export function clipArtifactPreviews<T extends { kind: string }>(
+	parts: T[],
+	maxChars = ROUTING_PREVIEW_MAX_CHARS,
+): T[] {
+	return parts.map((part) => {
+		const { previewText } = part as { previewText?: unknown };
+		return part.kind === "artifact" &&
+			typeof previewText === "string" &&
+			previewText.length > maxChars
+			? { ...part, previewText: previewText.slice(0, maxChars) }
+			: part;
+	});
+}
