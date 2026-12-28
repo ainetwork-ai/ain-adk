@@ -100,7 +100,7 @@ describe("A2AModule request signing", () => {
 			verifyA2AToken(token, {
 				aud: A2A_URL,
 				body: Buffer.from(String(post?.init?.body)),
-				trustedAgents: [ADDRESS],
+				trustedAgents: new Set([ADDRESS]),
 			}),
 		).toBe(ADDRESS);
 

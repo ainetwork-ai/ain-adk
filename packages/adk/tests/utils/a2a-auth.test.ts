@@ -30,7 +30,7 @@ const verify = (
 	verifyA2AToken(token, {
 		aud: AUD,
 		body: Buffer.from(BODY),
-		trustedAgents: [ADDRESS],
+		trustedAgents: new Set([ADDRESS]),
 		now: NOW,
 		...overrides,
 	});
@@ -113,12 +113,12 @@ describe("a2a-auth tokens", () => {
 		});
 	});
 
-	it("matches trusted addresses case-insensitively (checksum casing)", () => {
-		expect(
-			verify(sign(), {
-				trustedAgents: ["0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"],
-			}),
-		).toBe(ADDRESS);
+	it("accepts an iss in checksum casing and returns it lowercase", () => {
+		const checksum = b64({
+			...claimsOf(sign()),
+			iss: "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+		});
+		expect(verify(craft(checksum))).toBe(ADDRESS);
 	});
 
 	it("accepts a signature with a 0x prefix", () => {
@@ -126,8 +126,8 @@ describe("a2a-auth tokens", () => {
 		expect(verify(`${prefix}.${payload}.0x${signature}`)).toBe(ADDRESS);
 	});
 
-	it("accepts the edges of the clock tolerance", () => {
-		expect(verify(sign(), { now: NOW + 120 })).toBe(ADDRESS);
+	it("accepts the edges of the window: from 60 s before iat to exp (iat + 60 s)", () => {
+		expect(verify(sign(), { now: NOW + 60 })).toBe(ADDRESS);
 		expect(verify(sign(), { now: NOW - 60 })).toBe(ADDRESS);
 	});
 
@@ -146,8 +146,8 @@ describe("a2a-auth tokens", () => {
 		);
 	});
 
-	it("rejects an expired token beyond the clock tolerance", () => {
-		expect(reasonOf(() => verify(sign(), { now: NOW + 121 }))).toBe("expired");
+	it("rejects a token after exp, with no tolerance on that side", () => {
+		expect(reasonOf(() => verify(sign(), { now: NOW + 61 }))).toBe("expired");
 	});
 
 	it("rejects a token issued in the future beyond the clock tolerance", () => {
@@ -160,7 +160,7 @@ describe("a2a-auth tokens", () => {
 		expect(reasonOf(() => verify(sign({ privateKey: OTHER_KEY })))).toBe(
 			"untrusted",
 		);
-		expect(reasonOf(() => verify(sign(), { trustedAgents: [] }))).toBe(
+		expect(reasonOf(() => verify(sign(), { trustedAgents: new Set() }))).toBe(
 			"untrusted",
 		);
 	});
@@ -222,6 +222,48 @@ describe("a2a-auth tokens", () => {
 		const [prefix, payload, signature] = sign().split(".");
 		const bad = `${signature.slice(0, 128)}1d`; // v = 29
 		expect(reasonOf(() => verify(`${prefix}.${payload}.${bad}`))).toBe(
+			"bad_signature",
+		);
+	});
+
+	it("tells an untrusted iss only that it is untrusted, before body and signature", () => {
+		// Untrusted iss, wrong body and a signature by another key.
+		const claims = { ...claimsOf(sign()), iss: "0x70997970c51812dc3a010c7d01b50e0d17dc79c8" };
+		const forged = `adk1.${b64(claims)}.${"11".repeat(64)}1b`;
+		expect(
+			reasonOf(() => verify(forged, { body: Buffer.from("other body") })),
+		).toBe("untrusted");
+	});
+
+	it("checks the body hash before recovering the signature", () => {
+		const [, payload] = sign().split(".");
+		const garbage = `adk1.${payload}.${"11".repeat(64)}1b`;
+		expect(
+			reasonOf(() => verify(garbage, { body: Buffer.from("other body") })),
+		).toBe("body_mismatch");
+		expect(reasonOf(() => verify(garbage))).toBe("bad_signature");
+	});
+
+	it("rejects the high-s twin of a valid signature", () => {
+		const N = BigInt(
+			"0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141",
+		);
+		const [prefix, payload, signature] = sign().split(".");
+		const r = signature.slice(0, 64);
+		const s = BigInt(`0x${signature.slice(64, 128)}`);
+		const v = Number.parseInt(signature.slice(128), 16);
+		const twin = `${r}${(N - s).toString(16).padStart(64, "0")}${(v === 27 ? 28 : 27).toString(16)}`;
+		// The twin is a mathematically valid signature by the same key.
+		expect(reasonOf(() => verify(`${prefix}.${payload}.${twin}`))).toBe(
+			"bad_signature",
+		);
+	});
+
+	it("rejects the recovery bit written as v = 0/1 (only 27/28)", () => {
+		const [prefix, payload, signature] = sign().split(".");
+		const bit = Number.parseInt(signature.slice(128), 16) - 27;
+		const variant = `${signature.slice(0, 128)}0${bit}`;
+		expect(reasonOf(() => verify(`${prefix}.${payload}.${variant}`))).toBe(
 			"bad_signature",
 		);
 	});

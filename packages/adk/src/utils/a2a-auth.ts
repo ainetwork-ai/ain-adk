@@ -14,7 +14,11 @@ import { bytesToHex, hexToBytes, utf8ToBytes } from "@noble/hashes/utils.js";
 const VERSION = "adk1";
 /** Seconds a token is valid after `iat`. */
 const LIFETIME = 60;
-/** Seconds of clock difference the verifier tolerates on both ends. */
+/**
+ * Seconds a token's `iat` may lie in the verifier's future (a signer clock
+ * running ahead). There is no tolerance after `exp`, so a token is accepted
+ * only while `iat - 60 <= now <= iat + 60` on the verifier's clock.
+ */
 const CLOCK_TOLERANCE = 60;
 
 const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
@@ -178,9 +182,12 @@ const parseClaims = (payload: string): Claims => {
 /**
  * Verifies a token for the request it arrived with.
  *
+ * Cheap checks run first and the signature is recovered last, so a token
+ * that fails on format, audience, time, trust or body costs no curve math.
+ *
  * @param params.aud - This agent's own A2A URL, compared as an exact string
  * @param params.body - The raw request body bytes
- * @param params.trustedAgents - Accepted signer addresses (any casing)
+ * @param params.trustedAgents - Accepted signer addresses, lowercase
  * @param params.now - Current time in seconds (defaults to the system clock)
  * @returns The signer's lowercase address
  * @throws A2AAuthError with the reason of the first failed check
@@ -190,7 +197,7 @@ export function verifyA2AToken(
 	params: {
 		aud: string;
 		body: Uint8Array;
-		trustedAgents: Iterable<string>;
+		trustedAgents: ReadonlySet<string>;
 		now?: number;
 	},
 ): string {
@@ -202,23 +209,18 @@ export function verifyA2AToken(
 	if (!SIGNATURE_RE.test(signature)) throw new A2AAuthError("malformed");
 	const claims = parseClaims(payload);
 
-	const signer = recoverPersonalSignAddress(`${version}.${payload}`, signature);
-	if (signer !== claims.iss.toLowerCase()) {
-		throw new A2AAuthError("issuer_mismatch");
-	}
-	const trusted = new Set(
-		Array.from(params.trustedAgents, (a) => a.toLowerCase()),
-	);
-	if (!trusted.has(signer)) throw new A2AAuthError("untrusted");
 	if (claims.aud !== params.aud) throw new A2AAuthError("wrong_audience");
-
 	const now = params.now ?? Math.floor(Date.now() / 1000);
-	if (now > claims.exp + CLOCK_TOLERANCE) throw new A2AAuthError("expired");
+	if (now > claims.exp) throw new A2AAuthError("expired");
 	if (claims.iat > now + CLOCK_TOLERANCE) {
 		throw new A2AAuthError("not_yet_valid");
 	}
+	const iss = claims.iss.toLowerCase();
+	if (!params.trustedAgents.has(iss)) throw new A2AAuthError("untrusted");
 	if (sha256Hex(params.body) !== claims.bodyHash) {
 		throw new A2AAuthError("body_mismatch");
 	}
+	const signer = recoverPersonalSignAddress(`${version}.${payload}`, signature);
+	if (signer !== iss) throw new A2AAuthError("issuer_mismatch");
 	return signer;
 }
