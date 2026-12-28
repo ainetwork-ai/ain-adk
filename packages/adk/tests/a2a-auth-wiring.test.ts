@@ -117,6 +117,24 @@ describe("AINAgent /a2a authentication", () => {
 			]);
 		});
 
+		it("keeps tasks shared between callers, as before", async () => {
+			const agent = new AINAgent(MANIFEST, fakeModules(), {
+				a2a: { auth: "none" },
+			});
+			const sent = await post(agent, rpcBody("one-caller"));
+			const taskId = sent.body.result.id;
+			const got = await post(
+				agent,
+				JSON.stringify({
+					jsonrpc: "2.0",
+					id: 2,
+					method: "tasks/get",
+					params: { id: taskId },
+				}),
+			);
+			expect(got.body.result?.id).toBe(taskId);
+		});
+
 		it("is not mounted without a valid manifest url, and says why", async () => {
 			const agent = new AINAgent(
 				{ name: "t", description: "t" },
