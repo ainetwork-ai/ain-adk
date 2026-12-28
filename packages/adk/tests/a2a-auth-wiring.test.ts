@@ -234,6 +234,21 @@ describe("AINAgent /a2a authentication", () => {
 			).toThrow(/trustedAgents/);
 		});
 
+		it.each([
+			["null", null],
+			["a string", "wallet"],
+			["a number", 1],
+			["an array", []],
+		])("rejects a2a set to %s with a clear error", (_name, value) => {
+			expect(
+				() =>
+					new AINAgent(MANIFEST, fakeModules(), {
+						// biome-ignore lint/suspicious/noExplicitAny: a JavaScript caller
+						a2a: value as any,
+					}),
+			).toThrow(/Invalid options\.a2a/);
+		});
+
 		it("rejects an unknown auth mode at construction", () => {
 			expect(
 				() =>

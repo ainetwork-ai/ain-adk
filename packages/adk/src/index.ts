@@ -417,7 +417,13 @@ export class AINAgent {
 function validateA2AOptions(
 	a2a: A2AOptions | undefined,
 ): A2AOptions | undefined {
-	if (a2a === undefined || a2a.auth === "none") return a2a;
+	if (a2a === undefined) return undefined;
+	if (typeof a2a !== "object" || a2a === null || Array.isArray(a2a)) {
+		throw new Error(
+			`Invalid options.a2a: ${JSON.stringify(a2a)} (expected { auth: "wallet", trustedAgents: [...] } or { auth: "none" })`,
+		);
+	}
+	if (a2a.auth === "none") return a2a;
 	if (a2a.auth !== "wallet") {
 		throw new Error(
 			`Invalid a2a.auth "${(a2a as { auth: unknown }).auth}": expected "wallet" or "none"`,
