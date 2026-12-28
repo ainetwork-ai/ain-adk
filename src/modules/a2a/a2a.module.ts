@@ -34,6 +34,15 @@ const describeA2AError = (
 		? { message: error.message, stack: error.stack }
 		: { message: typeof error === "string" ? error : JSON.stringify(error) };
 
+/** Remote task states that end the task without an answer. */
+const FAILED_TASK_STATES = new Set(["failed", "rejected", "canceled"]);
+
+/**
+ * The remote agent ended the task in a failed state. Not a communication
+ * failure, so it is not retried; the tool loop counts it as a failed call.
+ */
+class A2ATaskFailedError extends Error {}
+
 export class A2AModule {
 	/** Communication attempts per send: the first call plus one retry. */
 	private static readonly MAX_SEND_ATTEMPTS = 2;
@@ -190,6 +199,17 @@ export class A2AModule {
 			message: messagePayload,
 		};
 
+		const failIfTerminal = (status?: Task["status"]) => {
+			if (!status || !FAILED_TASK_STATES.has(status.state)) return;
+			const text = status.message?.parts
+				.filter((part) => part.kind === "text")
+				.map((part: TextPart) => part.text)
+				.join("\n");
+			throw new A2ATaskFailedError(
+				`A2A agent ${toolName} task ${status.state}${text ? `: ${text}` : ""}`,
+			);
+		};
+
 		const client = await this.getOrCreateClient(connector);
 		const stream = client.sendMessageStream(params);
 		for await (const event of stream) {
@@ -198,6 +218,7 @@ export class A2AModule {
 				if (typedEvent.final && typedEvent.status.state !== "input-required") {
 					this.a2aTasks.delete(key);
 				}
+				failIfTerminal(typedEvent.status);
 
 				if (typedEvent.status.state === "working") {
 					const text = (typedEvent.status.message?.parts[0] as TextPart)?.text;
@@ -247,6 +268,7 @@ export class A2AModule {
 				if (task.id !== this.a2aTasks.get(key)) {
 					this.a2aTasks.set(key, task.id);
 				}
+				failIfTerminal(task.status);
 			} else {
 				loggers.a2a.warn("Received unknown event structure from stream:", {
 					event,
@@ -266,7 +288,8 @@ export class A2AModule {
 	 * Retries ONLY when the failed attempt delivered no events: once the
 	 * consumer has seen output, the remote agent is already executing, and
 	 * re-sending would both run the task twice and replay the delivered
-	 * events. Throws the last error when no (further) attempt is allowed.
+	 * events. A task the remote agent ended as failed/rejected/canceled is
+	 * not retried. Throws the last error when no (further) attempt is allowed.
 	 */
 	private async *sendWithRetry(
 		connector: A2AConnector,
@@ -278,6 +301,7 @@ export class A2AModule {
 		let lastError: unknown;
 		for (let attempt = 1; attempt <= A2AModule.MAX_SEND_ATTEMPTS; attempt++) {
 			let yielded = false;
+			let ended = false;
 			const stream = this.sendMessageToConnector(
 				connector,
 				toolName,
@@ -292,6 +316,7 @@ export class A2AModule {
 					yield step.value;
 					step = await stream.next();
 				}
+				ended = true;
 				return step.value;
 			} catch (error) {
 				lastError = error;
@@ -300,9 +325,11 @@ export class A2AModule {
 					`Error communicating with agent (attempt ${attempt}/${A2AModule.MAX_SEND_ATTEMPTS}):`,
 					{ toolName, threadId, error: message, stack },
 				);
-				this.a2aTasks.delete(this.taskKey(connector.name, threadId));
-				if (yielded) throw error;
+				if (yielded || error instanceof A2ATaskFailedError) throw error;
 			} finally {
+				// Error or early close by the consumer: the task id is stale.
+				if (!ended)
+					this.a2aTasks.delete(this.taskKey(connector.name, threadId));
 				await stream.return?.("");
 			}
 		}
