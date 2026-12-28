@@ -1,0 +1,133 @@
+import { A2AModule } from "@/modules/a2a/a2a.module";
+import { verifyA2AToken } from "@/utils/a2a-auth";
+import { loggers } from "@/utils/logger";
+
+// Public development account #0 of Hardhat/Anvil.
+const KEY = "ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
+const ADDRESS = "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266";
+
+const BASE = "http://peer.test";
+const A2A_URL = "http://peer.test/a2a";
+
+type Call = { url: string; init?: RequestInit };
+
+/** Fakes a peer agent: serves its card, answers every POST with one completed event. */
+const fakePeer = () => {
+	const calls: Call[] = [];
+	jest
+		.spyOn(globalThis, "fetch")
+		.mockImplementation(async (input, init?: RequestInit) => {
+			const url = input instanceof Request ? input.url : String(input);
+			calls.push({ url, init });
+			if (url.endsWith("/.well-known/agent-card.json")) {
+				return Response.json({
+					name: "peer",
+					description: "peer agent",
+					version: "1.0.0",
+					protocolVersion: "0.3.0",
+					url: A2A_URL,
+					capabilities: { streaming: true },
+					defaultInputModes: ["text"],
+					defaultOutputModes: ["text"],
+					skills: [],
+				});
+			}
+			const { id } = JSON.parse(String(init?.body));
+			const event = {
+				jsonrpc: "2.0",
+				id,
+				result: {
+					kind: "status-update",
+					taskId: "task-1",
+					contextId: "thread-1",
+					status: {
+						state: "completed",
+						message: {
+							kind: "message",
+							role: "agent",
+							messageId: "r1",
+							parts: [{ kind: "text", text: "done" }],
+						},
+					},
+					final: true,
+				},
+			};
+			return new Response(`data: ${JSON.stringify(event)}\n\n`, {
+				headers: { "Content-Type": "text/event-stream" },
+			});
+		});
+	return calls;
+};
+
+const send = async (module: A2AModule) => {
+	await module.addA2AConnector({ peer: BASE });
+	const gen = module.sendTask({
+		connectorName: "peer",
+		message: "hello",
+		threadId: "thread-1",
+	});
+	let r = await gen.next();
+	while (!r.done) r = await gen.next();
+	return r.value;
+};
+
+const header = (call: Call) =>
+	new Headers(call.init?.headers).get("authorization");
+
+describe("A2AModule request signing", () => {
+	beforeEach(() => {
+		jest.spyOn(loggers.a2a, "warn").mockReturnValue(loggers.a2a);
+	});
+
+	afterEach(() => {
+		jest.restoreAllMocks();
+	});
+
+	it("with a key, signs each POST for its URL and body, and sends its address as agentId", async () => {
+		const calls = fakePeer();
+		const result = await send(new A2AModule({ privateKey: KEY }));
+		expect(result).toContain("done");
+
+		const card = calls.find((c) => c.url.includes("agent-card"));
+		const post = calls.find((c) => c.init?.method === "POST");
+		expect(card && header(card)).toBeNull();
+		expect(post?.url).toBe(A2A_URL);
+
+		const auth = post && header(post);
+		expect(auth).toMatch(/^Bearer adk1\./);
+		const token = String(auth).slice("Bearer ".length);
+		expect(
+			verifyA2AToken(token, {
+				aud: A2A_URL,
+				body: Buffer.from(String(post?.init?.body)),
+				trustedAgents: [ADDRESS],
+			}),
+		).toBe(ADDRESS);
+
+		const body = JSON.parse(String(post?.init?.body));
+		expect(body.params.message.metadata.agentId).toBe(ADDRESS);
+	});
+
+	it("without a key, sends no token and keeps a random agentId", async () => {
+		const calls = fakePeer();
+		await send(new A2AModule());
+		const post = calls.find((c) => c.init?.method === "POST");
+		expect(post && header(post)).toBeNull();
+		const body = JSON.parse(String(post?.init?.body));
+		expect(body.params.message.metadata.agentId).not.toBe(ADDRESS);
+		expect(typeof body.params.message.metadata.agentId).toBe("string");
+	});
+
+	it("accepts a key with a 0x prefix and rejects a malformed key", () => {
+		expect(
+			new A2AModule({ privateKey: `0x${KEY}` }).getMessagePayload(
+				"q",
+				"t",
+				"peer",
+			).metadata?.agentId,
+		).toBe(ADDRESS);
+		expect(() => new A2AModule({ privateKey: "0x1234" })).toThrow(
+			/private key/,
+		);
+	});
+});

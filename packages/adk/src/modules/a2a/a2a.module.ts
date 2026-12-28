@@ -7,13 +7,19 @@ import type {
 	TaskStatusUpdateEvent,
 	TextPart,
 } from "@a2a-js/sdk";
-import { type Client as A2AClient, ClientFactory } from "@a2a-js/sdk/client";
+import {
+	type Client as A2AClient,
+	ClientFactory,
+	ClientFactoryOptions,
+	JsonRpcTransportFactory,
+} from "@a2a-js/sdk/client";
 import {
 	CONNECTOR_PROTOCOL_TYPE,
 	type ConnectorTool,
 } from "@/types/connector.js";
 import { ThreadType } from "@/types/memory.js";
 import type { StreamEvent } from "@/types/stream.js";
+import { addressFromPrivateKey, signA2AToken } from "@/utils/a2a-auth.js";
 import { loggers } from "@/utils/logger.js";
 import { sanitizeThinkingData, withAdkThinkingArg } from "@/utils/tool-args.js";
 import { A2AConnector } from "./a2a.connector.js";
@@ -43,6 +49,31 @@ const FAILED_TASK_STATES = new Set(["failed", "rejected", "canceled"]);
  */
 class A2ATaskFailedError extends Error {}
 
+/**
+ * A fetch that adds a wallet-signed bearer token to every POST: one token per
+ * HTTP request, bound to the URL it is sent to and its exact body.
+ */
+const createSigningFetch =
+	(privateKey: string): typeof fetch =>
+	async (input, init) => {
+		if (init?.method?.toUpperCase() !== "POST") return fetch(input, init);
+		if (typeof init.body !== "string") {
+			throw new Error("A2A request body must be a string to be signed");
+		}
+		const aud =
+			typeof input === "string"
+				? input
+				: input instanceof URL
+					? input.href
+					: input.url;
+		const headers = new Headers(init.headers);
+		headers.set(
+			"Authorization",
+			`Bearer ${signA2AToken({ privateKey, aud, body: init.body })}`,
+		);
+		return fetch(input, { ...init, headers });
+	};
+
 export class A2AModule {
 	/** Communication attempts per send: the first call plus one retry. */
 	private static readonly MAX_SEND_ATTEMPTS = 2;
@@ -51,7 +82,36 @@ export class A2AModule {
 	private a2aConnectors: Map<string, A2AConnector> = new Map();
 	/** In-flight A2A task id per `${connectorName}|${threadId}` */
 	private a2aTasks: Map<string, string> = new Map();
-	private agentId: string = randomUUID(); /* FIXME */
+	/** Sent as metadata.agentId: this agent's address when it signs, else random. */
+	private agentId: string;
+	private clientFactory: ClientFactory;
+
+	/**
+	 * @param options.privateKey - secp256k1 private key (64 hex characters,
+	 *   with or without 0x). With it, every A2A request carries a token signed
+	 *   by this key, and the key's address is sent as metadata.agentId.
+	 * @throws Error if the private key is malformed
+	 */
+	constructor(options: { privateKey?: string } = {}) {
+		const { privateKey } = options;
+		if (privateKey === undefined) {
+			this.agentId = randomUUID();
+			this.clientFactory = new ClientFactory();
+			return;
+		}
+		this.agentId = addressFromPrivateKey(privateKey);
+		// Only the JSON-RPC transport (what /a2a speaks) is signed; the agent
+		// card is fetched by the card resolver with the plain global fetch.
+		this.clientFactory = new ClientFactory(
+			ClientFactoryOptions.createFrom(ClientFactoryOptions.default, {
+				transports: [
+					new JsonRpcTransportFactory({
+						fetchImpl: createSigningFetch(privateKey),
+					}),
+				],
+			}),
+		);
+	}
 
 	/**
 	 * Registers a new A2A peer server URL for connection.
@@ -85,7 +145,7 @@ export class A2AModule {
 
 	private async getOrCreateClient(connector: A2AConnector): Promise<A2AClient> {
 		if (!connector.client) {
-			connector.client = await new ClientFactory().createFromUrl(connector.url);
+			connector.client = await this.clientFactory.createFromUrl(connector.url);
 		}
 		return connector.client;
 	}
