@@ -6,6 +6,11 @@ export type SSEStreamOptions = {
 	logLabel: string;
 	userId: string;
 	logContext?: Record<string, unknown>;
+	/**
+	 * Thread the stream belongs to when it is already known (a follow-up turn
+	 * gets no `thread_id` event). A `thread_id` event replaces it.
+	 */
+	threadId?: string;
 	onThreadId?: (threadId: string) => void;
 	onThinkingProcess?: (
 		threadId: string,
@@ -16,11 +21,18 @@ export type SSEStreamOptions = {
 	 * client-initiated abort — i.e. on successful completion only.
 	 */
 	onComplete?: () => Promise<void> | void;
+	/**
+	 * When the client disconnects before the response ended: `true` aborts the
+	 * signal given to `setup` and stops consuming the stream (chat). `false`
+	 * (default) keeps consuming to the end so the run's end-of-run writes
+	 * happen; nothing more is written to the closed response.
+	 */
+	stopOnDisconnect?: boolean;
 	setup: (signal: AbortSignal) => Promise<AsyncIterable<StreamEvent>>;
 };
 
 export async function streamEventsToSSE(
-	req: Request,
+	_req: Request,
 	res: Response,
 	options: SSEStreamOptions,
 ): Promise<void> {
@@ -31,16 +43,23 @@ export async function streamEventsToSSE(
 		"X-Accel-Buffering": "no", // nginx 버퍼링 비활성화
 	});
 	res.flushHeaders();
-	res.write(":ok\n\n");
+	// After a disconnect the run may keep going; never write to a closed response.
+	const write = (chunk: string) => {
+		if (!res.destroyed && !res.writableEnded) res.write(chunk);
+	};
+	write(":ok\n\n");
 
 	const keepaliveInterval = setInterval(() => {
-		res.write(":keepalive\n\n");
+		write(":keepalive\n\n");
 	}, 10000); // 10초마다 keepalive 전송
 
 	const abortController = new AbortController();
-	let currentThreadId: string | undefined;
-	req.on("close", () => {
-		abortController.abort();
+	let currentThreadId = options.threadId;
+	// `req` "close" fires once the request body is consumed, not on
+	// disconnect; `res` "close" before the response ended means the client left.
+	res.on("close", () => {
+		if (res.writableEnded) return;
+		if (options.stopOnDisconnect) abortController.abort();
 		loggers.intentStream.info(`${options.logLabel} client connection closed`, {
 			threadId: currentThreadId,
 			userId: options.userId,
@@ -64,9 +83,7 @@ export async function streamEventsToSSE(
 				await options.onThinkingProcess(currentThreadId, event.data);
 			}
 
-			res.write(
-				`event: ${event.event}\ndata: ${JSON.stringify(event.data)}\n\n`,
-			);
+			write(`event: ${event.event}\ndata: ${JSON.stringify(event.data)}\n\n`);
 		}
 		if (!abortController.signal.aborted) {
 			await options.onComplete?.();
@@ -87,11 +104,11 @@ export async function streamEventsToSSE(
 			error: errMsg,
 			...options.logContext,
 		});
-		res.write(
+		write(
 			`event: error\ndata: ${JSON.stringify({ message: errMsg, status })}\n\n`,
 		);
 	} finally {
 		clearInterval(keepaliveInterval);
-		res.end();
+		if (!res.writableEnded) res.end();
 	}
 }

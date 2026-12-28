@@ -2,7 +2,7 @@ import type { MemoryModule } from "@/modules";
 import { MessageRole, type ThreadObject } from "@/types/memory";
 import {
 	collectAttachedDocumentIds,
-	injectAttachedDocuments,
+	renderAttachedDocuments,
 } from "@/utils/attached-documents";
 
 function makeThread(
@@ -105,37 +105,37 @@ describe("collectAttachedDocumentIds", () => {
 	});
 });
 
-describe("injectAttachedDocuments", () => {
-	it("pushes one in-memory USER message with rendered body, advice and framing footer", async () => {
+describe("renderAttachedDocuments", () => {
+	it("returns rendered text and leaves thread.messages untouched", async () => {
 		const { memoryModule, addMessagesToThread } = makeMemory();
 		const thread = makeThread();
 
-		await injectAttachedDocuments(memoryModule, thread, ["doc-1"]);
+		const text = await renderAttachedDocuments(memoryModule, thread, ["doc-1"]);
 
-		expect(thread.messages).toHaveLength(1);
-		const injected = thread.messages[0];
-		expect(injected.role).toBe(MessageRole.USER);
-		const text = injected.content.parts[0] as string;
+		expect(thread.messages).toHaveLength(0);
 		expect(text).toContain("[첨부 문서 1] 제목: 파빌리온 2026-07-12");
 		expect(text).toContain("총매출 100만원"); // slot resolved via renderDocument
 		expect(text).toContain("재고를 확인하세요."); // advice
 		expect(text).toContain("사용 가능한 도구를 사용하라"); // framing footer
-		// in-memory only — never persisted
 		expect(addMessagesToThread).not.toHaveBeenCalled();
 	});
 
-	it("is a no-op when there are no document ids", async () => {
+	it("returns undefined when no document ids", async () => {
 		const { memoryModule } = makeMemory();
 		const thread = makeThread();
-		await injectAttachedDocuments(memoryModule, thread, []);
-		await injectAttachedDocuments(memoryModule, thread, undefined);
+		expect(await renderAttachedDocuments(memoryModule, thread, [])).toBeUndefined();
+		expect(
+			await renderAttachedDocuments(memoryModule, thread, undefined),
+		).toBeUndefined();
 		expect(thread.messages).toHaveLength(0);
 	});
 
-	it("is a no-op when document memory is not configured", async () => {
+	it("returns undefined when document memory is not configured", async () => {
 		const { memoryModule } = makeMemory(jest.fn(), false);
 		const thread = makeThread();
-		await injectAttachedDocuments(memoryModule, thread, ["doc-1"]);
+		expect(
+			await renderAttachedDocuments(memoryModule, thread, ["doc-1"]),
+		).toBeUndefined();
 		expect(thread.messages).toHaveLength(0);
 	});
 
@@ -145,11 +145,12 @@ describe("injectAttachedDocuments", () => {
 			.mockResolvedValueOnce(undefined)
 			.mockRejectedValueOnce(new Error("boom"));
 		const { memoryModule } = makeMemory(getDocument);
-		const thread = makeThread();
 
-		await injectAttachedDocuments(memoryModule, thread, ["gone-1", "gone-2"]);
+		const text = await renderAttachedDocuments(memoryModule, makeThread(), [
+			"gone-1",
+			"gone-2",
+		]);
 
-		const text = thread.messages[0].content.parts[0] as string;
 		expect(text).toContain("[첨부 문서 1] 'gone-1' — 문서를 찾을 수 없음");
 		expect(text).toContain("[첨부 문서 2] 'gone-2' — 문서를 찾을 수 없음");
 	});
@@ -158,20 +159,24 @@ describe("injectAttachedDocuments", () => {
 		const { memoryModule, getDocument } = makeMemory();
 		const thread = makeThread([{ metadata: { documentIds: ["doc-1"] } }]);
 
-		await injectAttachedDocuments(memoryModule, thread, undefined);
+		const text = await renderAttachedDocuments(memoryModule, thread, undefined);
 
 		expect(getDocument).toHaveBeenCalledWith("doc-1");
-		expect(thread.messages).toHaveLength(2); // history msg + injected block
+		expect(text).toContain("[첨부 문서 1] 제목:");
+		expect(thread.messages).toHaveLength(1);
 	});
 
 	it("applies filterText to rendered body and advice when provided", async () => {
 		const { memoryModule } = makeMemory();
-		const thread = makeThread();
 		const filterText = jest.fn(async (t: string) => t.replace(/100만원/g, "***"));
 
-		await injectAttachedDocuments(memoryModule, thread, ["doc-1"], filterText);
+		const text = await renderAttachedDocuments(
+			memoryModule,
+			makeThread(),
+			["doc-1"],
+			filterText,
+		);
 
-		const text = thread.messages[0].content.parts[0] as string;
 		expect(text).toContain("***");
 		expect(text).not.toContain("100만원");
 		expect(filterText).toHaveBeenCalledTimes(2); // body + advice

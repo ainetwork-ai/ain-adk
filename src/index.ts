@@ -287,14 +287,17 @@ export class AINAgent {
 	/**
 	 * Run the complete ADK query lifecycle inside an authenticated host application.
 	 * The host must bind userId/thread access to its verified principal, never request-body identity.
-	 * Uses the same intent, fulfillment, aggregation and memory services as /query/stream.
+	 * Uses the same intent, fulfillment and memory services as /query/stream.
 	 */
 	public async *query(
 		threadMetadata: Parameters<QueryService["handleQuery"]>[0],
 		queryData: Parameters<QueryService["handleQuery"]>[1],
+		signal?: AbortSignal,
 	): AsyncGenerator<StreamEvent> {
 		await this.initialize();
-		yield* container.getQueryService().handleQuery(threadMetadata, queryData);
+		yield* container
+			.getQueryService()
+			.handleQuery(threadMetadata, queryData, undefined, signal);
 	}
 
 	public async start(port: number): Promise<void> {

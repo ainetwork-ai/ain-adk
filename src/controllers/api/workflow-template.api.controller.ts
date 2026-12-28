@@ -145,6 +145,8 @@ export class WorkflowTemplateApiController {
 			logLabel: "Workflow template run stream",
 			userId,
 			logContext: { templateId: id },
+			// A template run stores nothing, so a client that leaves cancels it.
+			stopOnDisconnect: true,
 			setup: async (signal) => {
 				const { executionVariables } = req.body as {
 					executionVariables?: Record<string, string>;

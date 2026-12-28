@@ -34,13 +34,22 @@ const describeA2AError = (
 		? { message: error.message, stack: error.stack }
 		: { message: typeof error === "string" ? error : JSON.stringify(error) };
 
+/** Remote task states that end the task without an answer. */
+const FAILED_TASK_STATES = new Set(["failed", "rejected", "canceled"]);
+
+/**
+ * The remote agent ended the task in a failed state. Not a communication
+ * failure, so it is not retried; the tool loop counts it as a failed call.
+ */
+class A2ATaskFailedError extends Error {}
+
 export class A2AModule {
 	/** Communication attempts per send: the first call plus one retry. */
 	private static readonly MAX_SEND_ATTEMPTS = 2;
 
 	/** Map of A2A server URLs to their corresponding tool instances */
 	private a2aConnectors: Map<string, A2AConnector> = new Map();
-	/** Map of session IDs to their A2A session state */
+	/** In-flight A2A task id per `${connectorName}|${threadId}` */
 	private a2aTasks: Map<string, string> = new Map();
 	private agentId: string = randomUUID(); /* FIXME */
 
@@ -68,6 +77,10 @@ export class A2AModule {
 
 	public hasConnector(connectorName: string): boolean {
 		return this.a2aConnectors.has(connectorName);
+	}
+
+	private taskKey(connectorName: string, threadId: string): string {
+		return `${connectorName}|${threadId}`;
 	}
 
 	private async getOrCreateClient(connector: A2AConnector): Promise<A2AClient> {
@@ -101,7 +114,19 @@ export class A2AModule {
 					connectorName: name,
 					protocol: CONNECTOR_PROTOCOL_TYPE.A2A,
 					description: card.description,
-					inputSchema: withAdkThinkingArg(undefined, prompt),
+					inputSchema: withAdkThinkingArg(
+						{
+							type: "object",
+							properties: {
+								request: {
+									type: "string",
+									description: "하위 에이전트에게 보낼 완결된 요청문",
+								},
+							},
+							required: ["request"],
+						},
+						prompt,
+					),
 				};
 
 				tools.push(tool);
@@ -120,11 +145,13 @@ export class A2AModule {
 	 *
 	 * @param query - The message content to send
 	 * @param threadId - The session identifier
+	 * @param connectorName - The receiving connector; task ids are tracked per connector
 	 * @returns Formatted Message object for A2A protocol
 	 */
 	public getMessagePayload(
 		query: string,
 		threadId: string,
+		connectorName: string,
 		metadata?: Record<string, unknown>,
 	): Message {
 		const messagePayload: Message = {
@@ -145,8 +172,9 @@ export class A2AModule {
 			contextId: threadId,
 		};
 
-		if (this.a2aTasks.has(threadId)) {
-			messagePayload.taskId = this.a2aTasks.get(threadId);
+		const taskId = this.a2aTasks.get(this.taskKey(connectorName, threadId));
+		if (taskId) {
+			messagePayload.taskId = taskId;
 		}
 
 		return messagePayload;
@@ -160,9 +188,26 @@ export class A2AModule {
 		metadata?: Record<string, unknown>,
 	): AsyncGenerator<StreamEvent, string, unknown> {
 		const finalText: string[] = [];
-		const messagePayload = this.getMessagePayload(query, threadId, metadata);
+		const key = this.taskKey(connector.name, threadId);
+		const messagePayload = this.getMessagePayload(
+			query,
+			threadId,
+			connector.name,
+			metadata,
+		);
 		const params: MessageSendParams = {
 			message: messagePayload,
+		};
+
+		const failIfTerminal = (status?: Task["status"]) => {
+			if (!status || !FAILED_TASK_STATES.has(status.state)) return;
+			const text = status.message?.parts
+				.filter((part) => part.kind === "text")
+				.map((part: TextPart) => part.text)
+				.join("\n");
+			throw new A2ATaskFailedError(
+				`A2A agent ${toolName} task ${status.state}${text ? `: ${text}` : ""}`,
+			);
 		};
 
 		const client = await this.getOrCreateClient(connector);
@@ -171,8 +216,9 @@ export class A2AModule {
 			if (event.kind === "status-update") {
 				const typedEvent = event as TaskStatusUpdateEvent;
 				if (typedEvent.final && typedEvent.status.state !== "input-required") {
-					this.a2aTasks.delete(threadId);
+					this.a2aTasks.delete(key);
 				}
+				failIfTerminal(typedEvent.status);
 
 				if (typedEvent.status.state === "working") {
 					const text = (typedEvent.status.message?.parts[0] as TextPart)?.text;
@@ -214,15 +260,15 @@ export class A2AModule {
 				}
 			} else if (event.kind === "message") {
 				const msg = event as Message;
-				const taskId = this.a2aTasks.get(threadId);
-				if (msg.taskId && msg.taskId !== taskId) {
-					this.a2aTasks.set(threadId, msg.taskId);
+				if (msg.taskId && msg.taskId !== this.a2aTasks.get(key)) {
+					this.a2aTasks.set(key, msg.taskId);
 				}
 			} else if (event.kind === "task") {
 				const task = event as Task;
-				if (task.id !== this.a2aTasks.get(threadId)) {
-					this.a2aTasks.set(threadId, task.id);
+				if (task.id !== this.a2aTasks.get(key)) {
+					this.a2aTasks.set(key, task.id);
 				}
+				failIfTerminal(task.status);
 			} else {
 				loggers.a2a.warn("Received unknown event structure from stream:", {
 					event,
@@ -242,7 +288,8 @@ export class A2AModule {
 	 * Retries ONLY when the failed attempt delivered no events: once the
 	 * consumer has seen output, the remote agent is already executing, and
 	 * re-sending would both run the task twice and replay the delivered
-	 * events. Throws the last error when no (further) attempt is allowed.
+	 * events. A task the remote agent ended as failed/rejected/canceled is
+	 * not retried. Throws the last error when no (further) attempt is allowed.
 	 */
 	private async *sendWithRetry(
 		connector: A2AConnector,
@@ -254,20 +301,22 @@ export class A2AModule {
 		let lastError: unknown;
 		for (let attempt = 1; attempt <= A2AModule.MAX_SEND_ATTEMPTS; attempt++) {
 			let yielded = false;
+			let ended = false;
+			const stream = this.sendMessageToConnector(
+				connector,
+				toolName,
+				query,
+				threadId,
+				metadata,
+			);
 			try {
-				const stream = this.sendMessageToConnector(
-					connector,
-					toolName,
-					query,
-					threadId,
-					metadata,
-				);
 				let step = await stream.next();
 				while (!step.done) {
 					yielded = true;
 					yield step.value;
 					step = await stream.next();
 				}
+				ended = true;
 				return step.value;
 			} catch (error) {
 				lastError = error;
@@ -276,8 +325,12 @@ export class A2AModule {
 					`Error communicating with agent (attempt ${attempt}/${A2AModule.MAX_SEND_ATTEMPTS}):`,
 					{ toolName, threadId, error: message, stack },
 				);
-				this.a2aTasks.delete(threadId);
-				if (yielded) throw error;
+				if (yielded || error instanceof A2ATaskFailedError) throw error;
+			} finally {
+				// Error or early close by the consumer: the task id is stale.
+				if (!ended)
+					this.a2aTasks.delete(this.taskKey(connector.name, threadId));
+				await stream.return?.("");
 			}
 		}
 		throw lastError;
@@ -294,7 +347,7 @@ export class A2AModule {
 			loggers.a2a.error("Unknown agent connector:", {
 				connectorName: params.connectorName,
 			});
-			return `[Bot Called A2A Tool ${params.connectorName}]\n"Unknown agent connector"`;
+			throw new Error(`Unknown A2A agent connector "${params.connectorName}"`);
 		}
 
 		// No catch: after the retry is exhausted the error propagates, so
@@ -329,22 +382,12 @@ export class A2AModule {
 		const connector = this.a2aConnectors.get(tool.connectorName);
 		if (!connector) {
 			loggers.a2a.error("Unknown agent:", { tool });
-			const toolResult = `[Bot Called A2A Tool ${tool.connectorName}]\n"Unknown agent connector"`;
-			return toolResult;
+			throw new Error(`Unknown A2A agent connector "${tool.connectorName}"`);
 		}
 
-		try {
-			return yield* this.sendWithRetry(
-				connector,
-				tool.toolName,
-				query,
-				threadId,
-			);
-		} catch (error) {
-			// Interactive tool-calling path: surface the failure to the model
-			// as tool output (with the actual cause) instead of throwing, so
-			// the LLM can react to it mid-conversation.
-			return `[Bot Called A2A Tool ${tool.toolName}]\n${describeA2AError(error).message}`;
-		}
+		// Throws once the retry is exhausted, so the tool loop can tell a
+		// failure from an answer: it reports the error to the model as an
+		// error result and lets the model ask again.
+		return yield* this.sendWithRetry(connector, tool.toolName, query, threadId);
 	}
 }

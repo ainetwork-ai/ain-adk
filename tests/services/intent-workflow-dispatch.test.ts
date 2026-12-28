@@ -1,3 +1,4 @@
+import { setManifest } from "@/config/manifest";
 import type { MemoryModule, ModelModule } from "@/modules";
 import { IntentFulfillService } from "@/services/intents/fulfill.service";
 import type { ToolCallingService } from "@/services/tool-calling.service";
@@ -27,114 +28,113 @@ const BASE_INTENT = {
 
 const SUBQUERY = "이번 주 리포트 만들어줘";
 
-function build() {
+const LOOP_TEXT = { event: "text_chunk", data: { delta: "프롬프트 응답" } };
+
+function build(withWorkflowService = true) {
 	const workflowExecutionService = {
 		executeIntentWorkflowStream: jest.fn(),
 	} as unknown as WorkflowExecutionService;
+	const toolCallingService = {
+		getTools: jest.fn(async () => []),
+		run: jest.fn(async function* () {
+			yield LOOP_TEXT;
+			return { toolCallsExecuted: 0 };
+		}),
+	} as unknown as ToolCallingService;
 	const service = new IntentFulfillService(
-		{} as unknown as ModelModule,
-		{} as unknown as MemoryModule,
-		{} as unknown as ToolCallingService,
+		{
+			getModel: () => ({ generateMessages: () => [] }),
+		} as unknown as ModelModule,
+		{
+			getAgentMemory: () => undefined,
+			getThreadMemory: () => ({ addMessagesToThread: jest.fn() }),
+		} as unknown as MemoryModule,
+		toolCallingService,
 		undefined,
 		undefined,
-		workflowExecutionService,
+		withWorkflowService ? workflowExecutionService : undefined,
 	);
-	const promptSpy = jest
-		.spyOn(service as never, "intentFulfilling" as never)
-		.mockImplementation(async function* () {
-			yield { event: "text_chunk", data: { delta: "프롬프트 응답" } };
-		} as never);
-	return { service, workflowExecutionService, promptSpy };
+	return { service, workflowExecutionService, run: toolCallingService.run };
 }
 
-function getStream(
+async function fulfill(
 	service: IntentFulfillService,
 	triggeredIntent: TriggeredIntent,
 ) {
-	return (
-		service as unknown as {
-			getIntentStream: (
-				t: TriggeredIntent,
-				thread: ThreadObject,
-			) => AsyncGenerator<StreamEvent>;
-		}
-	).getIntentStream(triggeredIntent, THREAD);
-}
-
-async function collect(stream: AsyncGenerator<StreamEvent>) {
 	const events: StreamEvent[] = [];
-	for await (const event of stream) {
-		events.push(event);
+	for await (const event of service.intentFulfill(
+		[triggeredIntent],
+		{ ...THREAD, messages: [] },
+		SUBQUERY,
+		{ priorResults: [] },
+	)) {
+		if (event.event !== "thinking_process") events.push(event);
 	}
 	return events;
 }
 
-describe("getIntentStream workflow dispatch", () => {
-	afterEach(() => jest.restoreAllMocks());
+beforeAll(() => setManifest({ name: "TestAgent", description: "test" }));
 
+describe("intent workflow dispatch", () => {
 	it("routes to the workflow engine with the subquery when intent.workflowId is set", async () => {
-		const { service, workflowExecutionService, promptSpy } = build();
+		const { service, workflowExecutionService, run } = build();
 		(
 			workflowExecutionService.executeIntentWorkflowStream as jest.Mock
 		).mockImplementation(async function* () {
 			yield { event: "text_chunk", data: { delta: "워크플로우 응답" } };
 		});
 
-		const events = await collect(
-			getStream(service, {
-				subquery: SUBQUERY,
-				intent: { ...BASE_INTENT, workflowId: "wf-1" },
-			}),
-		);
+		const events = await fulfill(service, {
+			subquery: SUBQUERY,
+			intent: { ...BASE_INTENT, workflowId: "wf-1" },
+		});
 
 		expect(
 			workflowExecutionService.executeIntentWorkflowStream,
-		).toHaveBeenCalledWith("wf-1", THREAD, SUBQUERY);
-		expect(promptSpy).not.toHaveBeenCalled();
+		).toHaveBeenCalledWith(
+			"wf-1",
+			expect.objectContaining({ threadId: THREAD.threadId }),
+			SUBQUERY,
+			undefined,
+		);
+		expect(run).not.toHaveBeenCalled();
 		expect(events).toEqual([
 			{ event: "text_chunk", data: { delta: "워크플로우 응답" } },
 		]);
 	});
 
 	it("keeps the prompt path when workflowId is absent", async () => {
-		const { service, workflowExecutionService, promptSpy } = build();
-		const events = await collect(
-			getStream(service, {
-				subquery: SUBQUERY,
-				intent: { ...BASE_INTENT },
-			}),
-		);
+		const { service, workflowExecutionService, run } = build();
+		const events = await fulfill(service, {
+			subquery: SUBQUERY,
+			intent: { ...BASE_INTENT },
+		});
 		expect(
 			workflowExecutionService.executeIntentWorkflowStream,
 		).not.toHaveBeenCalled();
-		expect(promptSpy).toHaveBeenCalled();
-		expect(events).toEqual([
-			{ event: "text_chunk", data: { delta: "프롬프트 응답" } },
-		]);
+		expect(run).toHaveBeenCalledTimes(1);
+		expect(events).toEqual([LOOP_TEXT]);
 	});
 
 	it("falls back to the prompt path when the workflow fails before yielding", async () => {
-		const { service, workflowExecutionService } = build();
+		const { service, workflowExecutionService, run } = build();
 		(
 			workflowExecutionService.executeIntentWorkflowStream as jest.Mock
 		).mockImplementation(async function* () {
 			throw new Error("User workflow or template not found: wf-1");
 		});
 
-		const events = await collect(
-			getStream(service, {
-				subquery: SUBQUERY,
-				intent: { ...BASE_INTENT, workflowId: "wf-1" },
-			}),
-		);
+		const events = await fulfill(service, {
+			subquery: SUBQUERY,
+			intent: { ...BASE_INTENT, workflowId: "wf-1" },
+		});
 
-		expect(events).toEqual([
-			{ event: "text_chunk", data: { delta: "프롬프트 응답" } },
-		]);
+		expect(run).toHaveBeenCalledTimes(1);
+		expect(events).toEqual([LOOP_TEXT]);
 	});
 
 	it("rethrows when the workflow fails after streaming started", async () => {
-		const { service, workflowExecutionService, promptSpy } = build();
+		const { service, workflowExecutionService, run } = build();
 		(
 			workflowExecutionService.executeIntentWorkflowStream as jest.Mock
 		).mockImplementation(async function* () {
@@ -143,40 +143,21 @@ describe("getIntentStream workflow dispatch", () => {
 		});
 
 		await expect(
-			collect(
-				getStream(service, {
-					subquery: SUBQUERY,
-					intent: { ...BASE_INTENT, workflowId: "wf-1" },
-				}),
-			),
-		).rejects.toThrow("task failed");
-		expect(promptSpy).not.toHaveBeenCalled();
-	});
-
-	it("uses prompt path when workflowExecutionService is not wired", async () => {
-		const service = new IntentFulfillService(
-			{} as unknown as ModelModule,
-			{} as unknown as MemoryModule,
-			{} as unknown as ToolCallingService,
-			undefined,
-			undefined,
-		);
-		const promptSpy = jest
-			.spyOn(service as never, "intentFulfilling" as never)
-			.mockImplementation(async function* () {
-				yield { event: "text_chunk", data: { delta: "프롬프트 응답" } };
-			} as never);
-
-		const events = await collect(
-			getStream(service, {
+			fulfill(service, {
 				subquery: SUBQUERY,
 				intent: { ...BASE_INTENT, workflowId: "wf-1" },
 			}),
-		);
+		).rejects.toThrow("task failed");
+		expect(run).not.toHaveBeenCalled();
+	});
 
-		expect(promptSpy).toHaveBeenCalled();
-		expect(events).toEqual([
-			{ event: "text_chunk", data: { delta: "프롬프트 응답" } },
-		]);
+	it("uses prompt path when workflowExecutionService is not wired", async () => {
+		const { service, run } = build(false);
+		const events = await fulfill(service, {
+			subquery: SUBQUERY,
+			intent: { ...BASE_INTENT, workflowId: "wf-1" },
+		});
+		expect(run).toHaveBeenCalledTimes(1);
+		expect(events).toEqual([LOOP_TEXT]);
 	});
 });

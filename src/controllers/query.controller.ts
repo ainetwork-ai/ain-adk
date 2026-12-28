@@ -68,10 +68,17 @@ export class QueryController {
 		await streamEventsToSSE(req, res, {
 			logLabel: "query stream",
 			userId,
-			setup: async () =>
+			// Chat only: a client that leaves cancels the answer. Persisted runs
+			// (workflows, slot fill) use the default and finish.
+			stopOnDisconnect: true,
+			// A follow-up turn gets no thread_id event; seed it so thinking is stored.
+			threadId,
+			setup: async (signal) =>
 				this.queryService.handleQuery(
 					{ type, userId, threadId, workflowId, title },
 					{ query, displayQuery, documentIds },
+					undefined,
+					signal,
 				),
 			onThinkingProcess: async (currentThreadId, data) => {
 				// a2a 호출에 대해서는 데이터베이스에 추가하지 않기 위해 여기서 thread message에 기록

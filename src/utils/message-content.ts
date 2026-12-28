@@ -11,7 +11,7 @@ import type { MessageObject } from "@/types/memory";
  * breaks every later turn in the thread because the message is persisted.
  *
  * Document parts render as a short label only. The body is not inlined here —
- * `injectAttachedDocuments` resolves it to fresh text once per turn, so
+ * `renderAttachedDocuments` resolves it to fresh text once per turn, so
  * embedding a (possibly stale) copy per history entry would duplicate it.
  *
  * Total function: returns `""` for empty, unknown or malformed content rather

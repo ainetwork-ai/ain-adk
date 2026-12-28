@@ -1,7 +1,11 @@
 import type { MemoryModule } from "@/modules";
 import type { Intent } from "@/types/memory";
 
-async function fulfillPrompt(memoryModule: MemoryModule, intent?: Intent) {
+async function fulfillPrompt(
+	memoryModule: MemoryModule,
+	intents: Intent[] = [],
+	hasEarlierResults = false,
+): Promise<string> {
 	const agentMemory = memoryModule.getAgentMemory();
 	const agentPrompt = agentMemory ? await agentMemory.getAgentPrompt() : "";
 
@@ -10,11 +14,12 @@ Today is ${new Date().toLocaleDateString()}.
 You are a highly sophisticated automated agent that answers user queries by utilizing various tools and resources.
 
 CRITICAL RULES:
-1. You MUST call tools to gather information before answering. Do NOT answer from your own knowledge.
-2. If the user's request involves data retrieval, analysis, or any information you don't have in the conversation context, you MUST call the appropriate tool.
+1. If the user's request involves data retrieval, analysis, forecasting, or any fact or figure you don't have in the conversation context, you MUST call the appropriate tool before answering. Do NOT answer such a request from your own knowledge, and NEVER state a number, record or finding that did not come from a tool result or the conversation.
+2. A request that needs no such information (a greeting, a question about what you can do, a rewording or follow-up answerable from the conversation, or a request unrelated to the available tools) is answered directly. Do NOT call a tool just to have called one.
 3. Call tools repeatedly until you have collected ALL necessary information to fully address the request.
-4. Only write your final response AFTER you have gathered sufficient data through tool calls.
+4. For a request covered by rule 1, only write your final response AFTER you have gathered sufficient data through tool calls. If the tools cannot provide it, say so instead of answering from your own knowledge.
 5. Do NOT give up unless you are certain the request cannot be fulfilled with the available tools.
+6. If a tool call needs the result of another tool call, do NOT issue them in the same turn; wait for the first result.
 
 It's YOUR RESPONSIBILITY to make sure you have done all you can to collect necessary context.
 If you are not sure about content or context, use your tools to read data and gather the relevant information: do NOT guess or make up an answer.
@@ -44,8 +49,22 @@ Refer to the usage instructions below for each <tool_type>.
 </A2A_Tool>
 
 ${agentPrompt}
-
-${intent?.prompt || ""}
+${
+	hasEarlierResults
+		? `
+<earlier_results>
+   The assistant messages placed right before the user's request were produced for this same request by other parts of the system (a workflow or a handler). The user has NOT seen them.
+   Your final response MUST contain their content in full, with every table, number and statistic exactly as given: do NOT summarize, round, or omit any of it, and do NOT refer to it as something already shown. Then add what the remaining part of the request needs.
+</earlier_results>
+`
+		: ""
+}
+${intents
+	.map(
+		(intent) =>
+			`<intent name="${intent.name}">\n${intent.prompt ?? ""}\n</intent>`,
+	)
+	.join("\n\n")}
 	`.trim();
 }
 
