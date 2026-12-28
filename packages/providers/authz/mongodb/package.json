@@ -1,6 +1,14 @@
 {
   "name": "@ainetwork/adk-provider-authz-mongodb",
   "version": "0.9.0-beta.0",
+  "description": "MongoDB-backed authorization (RBAC) for @ainetwork/adk",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ainetwork-ai/ain-adk.git",
+    "directory": "packages/providers/authz/mongodb"
+  },
+  "homepage": "https://github.com/ainetwork-ai/ain-adk/tree/main/packages/providers/authz/mongodb#readme",
+  "bugs": "https://github.com/ainetwork-ai/ain-adk/issues",
   "author": "AI Network (https://ainetwork.ai)",
   "type": "module",
   "engines": {
@@ -19,7 +27,8 @@
   },
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "scripts": {
     "build": "tsup",

@@ -1,6 +1,14 @@
 {
   "name": "@ainetwork/adk-provider-model-gemini",
   "version": "0.9.0-beta.0",
+  "description": "Google Gemini model provider for @ainetwork/adk",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ainetwork-ai/ain-adk.git",
+    "directory": "packages/providers/models/gemini"
+  },
+  "homepage": "https://github.com/ainetwork-ai/ain-adk/tree/main/packages/providers/models/gemini#readme",
+  "bugs": "https://github.com/ainetwork-ai/ain-adk/issues",
   "author": "AI Network (https://ainetwork.ai)",
   "type": "module",
   "engines": {
@@ -18,7 +26,8 @@
   },
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "scripts": {
     "build": "tsup",

@@ -1,6 +1,14 @@
 {
   "name": "@ainetwork/adk-provider-auth-firebase",
   "version": "0.9.0-beta.0",
+  "description": "Firebase authentication for @ainetwork/adk",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ainetwork-ai/ain-adk.git",
+    "directory": "packages/providers/auth/firebase"
+  },
+  "homepage": "https://github.com/ainetwork-ai/ain-adk/tree/main/packages/providers/auth/firebase#readme",
+  "bugs": "https://github.com/ainetwork-ai/ain-adk/issues",
   "author": "AI Network (https://ainetwork.ai)",
   "type": "module",
   "engines": {
@@ -18,7 +26,8 @@
   },
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "scripts": {
     "build": "tsup",

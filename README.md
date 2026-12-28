@@ -83,7 +83,8 @@ A provider lives in `packages/providers/<kind>/<name>`, where `<kind>` is `model
 2.  **Edit `package.json`:**
     -   `name`: `@ainetwork/adk-provider-<kind>-<name>`, with the kind in the singular for models (`adk-provider-model-<name>`).
     -   `version`: the version the other packages currently have. All packages share one version.
-    -   Keep `files` (`dist`, `README.md`), the `exports` map, `publishConfig.access: "public"`, and `@ainetwork/adk` as `workspace:^` in both `peerDependencies` and `devDependencies`.
+    -   Set `description`, and `directory` in `repository` and `homepage` to the new folder.
+    -   Keep `files` (`dist`, `README.md`, `LICENSE`), the `exports` map, `publishConfig.access: "public"`, and `@ainetwork/adk` as `workspace:^` in both `peerDependencies` and `devDependencies`.
     -   Replace `dependencies` with what the new provider needs.
 3.  **Implement the module** in `index.ts` against the SDK's interfaces:
 
@@ -92,10 +93,10 @@ A provider lives in `packages/providers/<kind>/<name>`, where `<kind>` is `model
     | `models` | `BaseModel` (`@ainetwork/adk/modules`) | [`models/azure`](./packages/providers/models/azure/) |
     | `memory` | `IMemory` and the per-domain memory interfaces | [`memory/inmemory`](./packages/providers/memory/inmemory/) |
     | `auth` | `AuthModule` (`@ainetwork/adk/modules`) | [`auth/next`](./packages/providers/auth/next/) |
-    | `authz` | `PermissionResolver` (`@ainetwork/adk/types/authz`) | [`authz/mongodb`](./packages/providers/authz/mongodb/) |
+    | `authz` | `AuthzConfig` (`@ainetwork/adk/types/authz`) | [`authz/mongodb`](./packages/providers/authz/mongodb/) |
 
 4.  **Add tests** as `tests/*.test.ts`. The shared Jest config finds them; no per-package Jest config is needed.
-5.  **Write a `README.md`** in the package folder. It is published with the package.
+5.  **Write a `README.md`** in the package folder and copy the root `LICENSE` next to it. Both are published with the package.
 6.  **Install, build and test:**
 
     ```bash
