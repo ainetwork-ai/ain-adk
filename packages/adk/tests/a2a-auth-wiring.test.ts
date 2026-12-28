@@ -244,4 +244,49 @@ describe("AINAgent /a2a authentication", () => {
 			).toThrow(/a2a.auth/);
 		});
 	});
+
+	describe("raw body retention", () => {
+		/** A route added after construction that reports whether the raw body was kept. */
+		const probe = (agent: AINAgent, path: string) => {
+			agent.app.post(path, (req, res) => {
+				res.json({ kept: Boolean((req as { rawBody?: Buffer }).rawBody) });
+			});
+			return request(agent.app)
+				.post(path)
+				.set("Content-Type", "application/json")
+				.send('{"a":1}');
+		};
+
+		it("is not kept for other routes under wallet auth", async () => {
+			const agent = new AINAgent(MANIFEST, fakeModules(), {
+				a2a: { auth: "wallet", trustedAgents: [ADDRESS] },
+			});
+			expect((await probe(agent, "/probe")).body).toEqual({ kept: false });
+			expect((await probe(agent, "/a2a-probe")).body).toEqual({ kept: false });
+		});
+
+		it("is not kept without wallet auth, even on /a2a", async () => {
+			const agent = new AINAgent(MANIFEST, fakeModules(), {
+				a2a: { auth: "none" },
+			});
+			expect((await probe(agent, "/a2a/probe")).body).toEqual({ kept: false });
+		});
+
+		it.each(["/a2a", "/A2A", "/a2a/", "/a2a?x=1"])(
+			"is kept for %s under wallet auth (the request verifies)",
+			async (path) => {
+				const agent = new AINAgent(MANIFEST, fakeModules(), {
+					a2a: { auth: "wallet", trustedAgents: [ADDRESS] },
+				});
+				const body = rpcBody();
+				const token = signA2AToken({ privateKey: KEY, aud: AUD, body });
+				const r = await request(agent.app)
+					.post(path)
+					.set("Content-Type", "application/json")
+					.set("Authorization", `Bearer ${token}`)
+					.send(body);
+				expect(r.status).toBe(200);
+			},
+		);
+	});
 });

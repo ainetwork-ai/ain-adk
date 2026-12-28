@@ -10,7 +10,7 @@ import { setModules } from "./config/modules";
 import { setOptions } from "./config/options";
 import {
 	createA2AAuthMiddleware,
-	keepRawBody,
+	keepA2ARawBody,
 } from "./middlewares/a2a-auth.middleware";
 import { AuthMiddleware } from "./middlewares/auth.middleware";
 import { createAuthzMiddleware } from "./middlewares/authz.middleware";
@@ -189,8 +189,14 @@ export class AINAgent {
 		this.app.use(accessLogMiddleware());
 		this.app.use(helmet());
 		this.app.use(cors());
-		// keepRawBody: the A2A wallet check hashes the exact bytes received.
-		this.app.use(express.json({ limit: "25mb", verify: keepRawBody }));
+		// The A2A wallet check hashes the exact bytes received; keep them only
+		// for /a2a, and only when that check is on.
+		this.app.use(
+			express.json({
+				limit: "25mb",
+				verify: this.a2a?.auth === "wallet" ? keepA2ARawBody : undefined,
+			}),
+		);
 		this.app.use(express.urlencoded({ limit: "25mb", extended: true }));
 	}
 

@@ -8,13 +8,20 @@ import { updateRequestContext } from "@/utils/request-context";
 /** The raw body bytes, kept by the `express.json` `verify` hook. */
 type RawBodyRequest = IncomingMessage & { rawBody?: Buffer };
 
-/** `express.json` `verify` hook: keeps the raw bytes the body was parsed from. */
-export const keepRawBody = (
+/**
+ * `express.json` `verify` hook: keeps the raw bytes the body was parsed from,
+ * only for requests Express routes to the `/a2a` mount (case-insensitive,
+ * with or without a trailing slash, subpath or query).
+ */
+export const keepA2ARawBody = (
 	req: IncomingMessage,
 	_res: unknown,
 	buf: Buffer,
 ) => {
-	(req as RawBodyRequest).rawBody = buf;
+	const path = (req.url ?? "").split("?")[0].toLowerCase();
+	if (path === "/a2a" || path.startsWith("/a2a/")) {
+		(req as RawBodyRequest).rawBody = buf;
+	}
 };
 
 /**
