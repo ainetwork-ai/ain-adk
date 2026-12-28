@@ -15,9 +15,12 @@ const query = "a 와 b 를 알려줘";
 function setup(content: string, mode?: "single" | "multi") {
 	const fetch = jest.fn(async () => ({ content }));
 	const generateMessages = jest.fn((input: unknown) => [input]);
+	const model = { fetch, generateMessages } as unknown as BaseModel<
+		unknown,
+		unknown
+	>;
 	const modelModule = {
-		getModel: () =>
-			({ fetch, generateMessages }) as unknown as BaseModel<unknown, unknown>,
+		getModel: () => model,
 		getModelOptions: () => ({}),
 	} as unknown as ModelModule;
 	const byName = new Map([
@@ -168,6 +171,75 @@ describe("IntentTriggerService", () => {
 		expect(input.query).not.toContain("생각 라벨");
 		expect(input.query).not.toContain("표시용 질문");
 		expect(input.history).toBeUndefined();
+	});
+
+	describe("structured-output fallback", () => {
+		const schemaOf = (fetch: jest.Mock, call: number) =>
+			((fetch.mock.calls[call] as unknown[])[1] as { responseSchema?: unknown })
+				.responseSchema;
+		const httpError = (status: number) =>
+			Object.assign(new Error(`HTTP ${status}`), { status });
+
+		it("400 → retries without schema and skips the schema on later calls", async () => {
+			const { service, fetch } = setup(routed("a"), "multi");
+			fetch.mockImplementationOnce(async () => {
+				throw httpError(400);
+			});
+			const { intents } = await service.intentTriggering(query, undefined);
+			expect(intents.map((i) => i.intent?.name)).toEqual(["a"]);
+			expect(fetch).toHaveBeenCalledTimes(2);
+			expect(schemaOf(fetch, 0)).toBeDefined();
+			expect(schemaOf(fetch, 1)).toBeUndefined();
+			await service.intentTriggering(query, undefined);
+			expect(fetch).toHaveBeenCalledTimes(3);
+			expect(schemaOf(fetch, 2)).toBeUndefined();
+		});
+
+		it("non-400 error → retried once, schema sent again next call", async () => {
+			const { service, fetch } = setup(routed("a"), "multi");
+			fetch.mockImplementationOnce(async () => {
+				throw httpError(500);
+			});
+			const { intents } = await service.intentTriggering(query, undefined);
+			expect(intents.map((i) => i.intent?.name)).toEqual(["a"]);
+			expect(schemaOf(fetch, 1)).toBeUndefined();
+			await service.intentTriggering(query, undefined);
+			expect(schemaOf(fetch, 2)).toBeDefined();
+		});
+
+		it("both attempts fail → the retry's error propagates", async () => {
+			const { service, fetch } = setup(routed("a"), "multi");
+			fetch
+				.mockImplementationOnce(async () => {
+					throw httpError(400);
+				})
+				.mockImplementationOnce(async () => {
+					throw new Error("second");
+				});
+			await expect(service.intentTriggering(query, undefined)).rejects.toThrow(
+				"second",
+			);
+			expect(fetch).toHaveBeenCalledTimes(2);
+		});
+
+		it("aborted signal → no retry", async () => {
+			const { service, fetch } = setup(routed("a"), "multi");
+			const controller = new AbortController();
+			fetch.mockImplementationOnce(async () => {
+				controller.abort();
+				throw new Error("aborted");
+			});
+			await expect(
+				service.intentTriggering(query, undefined, controller.signal),
+			).rejects.toThrow("aborted");
+			expect(fetch).toHaveBeenCalledTimes(1);
+		});
+
+		it("parses JSON wrapped in a markdown code fence", async () => {
+			const { service } = setup(`\`\`\`json\n${routed("a")}\n\`\`\``, "multi");
+			const { intents } = await service.intentTriggering(query, undefined);
+			expect(intents.map((i) => i.intent?.name)).toEqual(["a"]);
+		});
 	});
 
 	it("result carries only the intent set", async () => {

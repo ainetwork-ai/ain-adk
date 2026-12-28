@@ -1,4 +1,4 @@
-import type { MemoryModule, ModelModule } from "@/modules";
+import type { BaseModel, MemoryModule, ModelModule } from "@/modules";
 import {
 	type IntentTriggerResult,
 	MessageRole,
@@ -20,11 +20,31 @@ function isMultiIntentDisabled(): boolean {
 const asString = (value: unknown): string | undefined =>
 	typeof value === "string" ? value : undefined;
 
+/** HTTP status carried by a provider error, if any. */
+function httpStatus(error: unknown): unknown {
+	const e = error as {
+		status?: unknown;
+		statusCode?: unknown;
+		response?: { status?: unknown };
+	} | null;
+	return e?.status ?? e?.statusCode ?? e?.response?.status;
+}
+
+/** Strips a surrounding markdown code fence (```json ... ```). */
+const unfence = (text: string): string =>
+	text
+		.trim()
+		.replace(/^```[a-zA-Z]*\s*/, "")
+		.replace(/\s*```$/, "");
+
 /**
  * Routes a user question to the registered intents with one structured-output
  * model call. Single mode keeps only the first match.
  */
 export class IntentTriggerService {
+	/** Models that rejected `responseSchema` with HTTP 400; routed without it. */
+	private readonly schemaRejected = new WeakSet<BaseModel<unknown, unknown>>();
+
 	constructor(
 		private readonly modelModule: ModelModule,
 		private readonly memoryModule: MemoryModule,
@@ -90,11 +110,33 @@ Based on the above conversation history, analyze the last user question and iden
 			query: triggerMessage,
 			systemPrompt: await triggerPrompt(this.memoryModule, mode, intentList),
 		});
-		const response = await modelInstance.fetch(messages, {
-			...this.modelModule.getModelOptions(),
-			responseSchema: INTENT_ROUTING_SCHEMA,
-			signal,
-		});
+		const options = { ...this.modelModule.getModelOptions(), signal };
+		let response: Awaited<ReturnType<typeof modelInstance.fetch>>;
+		if (this.schemaRejected.has(modelInstance)) {
+			response = await modelInstance.fetch(messages, options);
+		} else {
+			try {
+				response = await modelInstance.fetch(messages, {
+					...options,
+					responseSchema: INTENT_ROUTING_SCHEMA,
+				});
+			} catch (error: unknown) {
+				if (signal?.aborted) throw error;
+				// Deployments without structured output reject the schema; the
+				// prompt still describes the JSON, so retry once without it.
+				loggers.intent.warn(
+					"Intent routing with responseSchema failed; retrying without it",
+					{ error },
+				);
+				response = await modelInstance.fetch(messages, options);
+				if (httpStatus(error) === 400) {
+					this.schemaRejected.add(modelInstance);
+					loggers.intent.warn(
+						"Model rejected responseSchema; routing without it from now on",
+					);
+				}
+			}
+		}
 		if (!response.content) {
 			loggers.intent.warn("Cannot extract intent from query");
 			return fallback;
@@ -102,7 +144,7 @@ Based on the above conversation history, analyze the last user question and iden
 
 		let parsed: { intents?: unknown; actionPlan?: unknown };
 		try {
-			parsed = JSON.parse(response.content);
+			parsed = JSON.parse(unfence(response.content));
 		} catch (error: unknown) {
 			loggers.intent.warn("Failed to parse intent routing output", {
 				error,
