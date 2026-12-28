@@ -61,7 +61,7 @@ async function fixture() {
 		}),
 	);
 	await store.createAssignment(
-		assign("mgr@x.com", "wp-manager", { workplace: "walkerhill" }),
+		assign("mgr@x.com", "wp-manager", { workplace: "jeju" }),
 	);
 	await store.createAssignment(assign("boss@x.com", "admin"));
 	await store.createAssignment(
@@ -100,7 +100,7 @@ describe("RoleResolver", () => {
 		expect(
 			await r.can("mgr@x.com", "document", "write", {
 				category: "logbook",
-				workplace: "walkerhill",
+				workplace: "jeju",
 			}),
 		).toBe(true);
 		expect(
@@ -118,7 +118,7 @@ describe("RoleResolver", () => {
 		expect(
 			await r.can("mgr@x.com", "document", "write", {
 				category: "report",
-				workplace: "walkerhill",
+				workplace: "jeju",
 			}),
 		).toBe(false);
 		// wp-writer has no category constraint → can write any category in its workplace
@@ -152,7 +152,7 @@ describe("RoleResolver", () => {
 		expect(
 			await r.can("MGR@X.com", "document", "write", {
 				category: "logbook",
-				workplace: "walkerhill",
+				workplace: "jeju",
 			}),
 		).toBe(true);
 		expect(
@@ -164,7 +164,7 @@ describe("RoleResolver", () => {
 		expect(
 			await r.can("  mgr@x.com  ", "document", "write", {
 				category: "logbook",
-				workplace: "walkerhill",
+				workplace: "jeju",
 			}),
 		).toBe(true);
 	});
@@ -284,7 +284,7 @@ describe("RoleResolver store-failure resilience", () => {
 			}),
 		);
 		await store.createAssignment(
-			assign("mgr@x.com", "wp-manager", { workplace: "walkerhill" }),
+			assign("mgr@x.com", "wp-manager", { workplace: "jeju" }),
 		);
 		return { store, resolver: new RoleResolver(store, { cacheTtlMs: 0 }) };
 	}
@@ -295,7 +295,7 @@ describe("RoleResolver store-failure resilience", () => {
 		expect(
 			await resolver.can("mgr@x.com", "document", "write", {
 				category: "logbook",
-				workplace: "walkerhill",
+				workplace: "jeju",
 			}),
 		).toBe(true);
 		store.failing = true;
@@ -303,7 +303,7 @@ describe("RoleResolver store-failure resilience", () => {
 		expect(
 			await resolver.can("mgr@x.com", "document", "write", {
 				category: "logbook",
-				workplace: "walkerhill",
+				workplace: "jeju",
 			}),
 		).toBe(true);
 		expect(
@@ -321,7 +321,7 @@ describe("RoleResolver store-failure resilience", () => {
 		await expect(
 			resolver.can("mgr@x.com", "document", "write", {
 				category: "logbook",
-				workplace: "walkerhill",
+				workplace: "jeju",
 			}),
 		).resolves.toBe(false);
 		expect(errorSpy).toHaveBeenCalled();
@@ -333,14 +333,14 @@ describe("RoleResolver store-failure resilience", () => {
 		expect(
 			await resolver.can("mgr@x.com", "document", "write", {
 				category: "logbook",
-				workplace: "walkerhill",
+				workplace: "jeju",
 			}),
 		).toBe(false);
 		store.failing = false;
 		expect(
 			await resolver.can("mgr@x.com", "document", "write", {
 				category: "logbook",
-				workplace: "walkerhill",
+				workplace: "jeju",
 			}),
 		).toBe(true);
 	});

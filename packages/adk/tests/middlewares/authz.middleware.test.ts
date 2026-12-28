@@ -57,7 +57,7 @@ describe("createAuthzMiddleware", () => {
 	});
 
 	it("list: sets res.locals.authzFilters from a non-empty listFilter", async () => {
-		const filters = [{ labels: { category: "logbook", workplace: ["walkerhill"] } }];
+		const filters = [{ labels: { category: "logbook", workplace: ["jeju"] } }];
 		const mw = createAuthzMiddleware(makeResolver({ listFilter: async () => filters }), routes);
 		const res = mockRes();
 		const next = jest.fn();
@@ -175,8 +175,8 @@ describe("createAuthzMiddleware", () => {
 		const mw = createAuthzMiddleware(makeResolver({ can }), routes);
 		const res = mockRes();
 		const next = jest.fn();
-		await mw(mockReq("POST", "/api", "/document", { labels: { workplace: "walkerhill" } }), res, next);
-		expect(can).toHaveBeenCalledWith("", "document", "write", { venue: "walkerhill" });
+		await mw(mockReq("POST", "/api", "/document", { labels: { workplace: "jeju" } }), res, next);
+		expect(can).toHaveBeenCalledWith("", "document", "write", { venue: "jeju" });
 		expect(res.locals.authzChecked).toBe(true);
 		expect(next).toHaveBeenCalledWith();
 	});

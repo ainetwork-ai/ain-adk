@@ -19,12 +19,12 @@ describe("buildDocumentQuery", () => {
 
 	it("uses $in for array label values", () => {
 		const q = buildDocumentQuery(undefined, {
-			labels: { category: "logbook", workplace: ["walkerhill", "seoul"] },
+			labels: { category: "logbook", workplace: ["jeju", "seoul"] },
 		});
 		expect(q).toEqual({
 			hidden: { $ne: true },
 			"labels.category": "logbook",
-			"labels.workplace": { $in: ["walkerhill", "seoul"] },
+			"labels.workplace": { $in: ["jeju", "seoul"] },
 		});
 	});
 

@@ -24,7 +24,7 @@ describe("DocumentApiController authz", () => {
 			.mockResolvedValueOnce([ownDoc, sharedDoc])
 			.mockResolvedValueOnce([logbookDoc, sharedDoc]);
 		const c = makeController(listDocuments, jest.fn());
-		const authzFilters = [{ labels: { category: "logbook", workplace: ["walkerhill", "seoul"] } }];
+		const authzFilters = [{ labels: { category: "logbook", workplace: ["jeju", "seoul"] } }];
 		const r = res({ userId: "u1", authzFilters });
 		await c.handleGetAllDocuments({ query: {} } as Request, r, jest.fn());
 		// First call: own docs

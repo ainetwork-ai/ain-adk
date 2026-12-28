@@ -37,7 +37,7 @@ interface AzureADTokenPayload {
 interface NextAuthJWTPayload {
 	name?: string;
 	email?: string;
-	userPrincipalName?: string; // set by the WISE NextAuth jwt callback
+	userPrincipalName?: string; // set by the frontend's NextAuth jwt callback
 	picture?: string;
 	sub: string;
 	iat: number;
