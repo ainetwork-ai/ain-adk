@@ -86,7 +86,8 @@ export class A2AService implements AgentExecutor {
 					timestamp: new Date().toISOString(),
 				},
 				history: [userMessage],
-				metadata: userMessage.metadata,
+				// The thread owner, so the stored task never carries a claimed id.
+				metadata: { ...userMessage.metadata, agentId },
 				artifacts: [],
 			};
 			eventBus.publish(initialTask);

@@ -134,4 +134,13 @@ describe("A2A task ownership (wallet auth)", () => {
 		expect(done.status.state).toBe("completed");
 		expect(JSON.stringify(done.status)).toContain("B's answer");
 	});
+
+	it("stores the verified address in the task metadata, not the claimed agentId", async () => {
+		const r = await rpc(KEY_B, "message/send", {
+			message: message("q", { metadata: { type: "CHAT", agentId: ADDRESS_A } }),
+			configuration: { blocking: false },
+		});
+		expect(r.result.metadata.agentId).toBe(ADDRESS_B);
+		expect((await taskOfB(r.result.id)).metadata.agentId).toBe(ADDRESS_B);
+	});
 });
