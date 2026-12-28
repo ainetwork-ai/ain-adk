@@ -10,7 +10,6 @@ import type {
 import {
 	type Client as A2AClient,
 	ClientFactory,
-	ClientFactoryOptions,
 	JsonRpcTransportFactory,
 } from "@a2a-js/sdk/client";
 import {
@@ -100,17 +99,17 @@ export class A2AModule {
 			return;
 		}
 		this.agentId = addressFromPrivateKey(privateKey);
-		// Only the JSON-RPC transport (what /a2a speaks) is signed; the agent
-		// card is fetched by the card resolver with the plain global fetch.
-		this.clientFactory = new ClientFactory(
-			ClientFactoryOptions.createFrom(ClientFactoryOptions.default, {
-				transports: [
-					new JsonRpcTransportFactory({
-						fetchImpl: createSigningFetch(privateKey),
-					}),
-				],
-			}),
-		);
+		// Only the signed JSON-RPC transport (what /a2a speaks) is registered,
+		// so a peer offering no JSON-RPC interface fails instead of getting an
+		// unsigned request. The agent card is fetched by the default card
+		// resolver with the plain global fetch.
+		this.clientFactory = new ClientFactory({
+			transports: [
+				new JsonRpcTransportFactory({
+					fetchImpl: createSigningFetch(privateKey),
+				}),
+			],
+		});
 	}
 
 	/**

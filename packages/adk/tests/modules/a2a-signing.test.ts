@@ -12,7 +12,7 @@ const A2A_URL = "http://peer.test/a2a";
 type Call = { url: string; init?: RequestInit };
 
 /** Fakes a peer agent: serves its card, answers every POST with one completed event. */
-const fakePeer = () => {
+const fakePeer = (cardOverrides: Record<string, unknown> = {}) => {
 	const calls: Call[] = [];
 	jest
 		.spyOn(globalThis, "fetch")
@@ -30,6 +30,7 @@ const fakePeer = () => {
 					defaultInputModes: ["text"],
 					defaultOutputModes: ["text"],
 					skills: [],
+					...cardOverrides,
 				});
 			}
 			const { id } = JSON.parse(String(init?.body));
@@ -129,5 +130,31 @@ describe("A2AModule request signing", () => {
 		expect(() => new A2AModule({ privateKey: "0x1234" })).toThrow(
 			/private key/,
 		);
+	});
+
+	it("with a key, refuses a peer that offers only another transport instead of sending unsigned", async () => {
+		const calls = fakePeer({
+			preferredTransport: "HTTP+JSON",
+			url: "http://peer.test/rest",
+		});
+		await expect(send(new A2AModule({ privateKey: KEY }))).rejects.toThrow(
+			/No compatible transport/,
+		);
+		expect(calls.filter((c) => c.init?.method === "POST")).toHaveLength(0);
+	});
+
+	it("with a key, uses the peer's JSON-RPC interface when it prefers another transport", async () => {
+		const calls = fakePeer({
+			preferredTransport: "HTTP+JSON",
+			url: "http://peer.test/rest",
+			additionalInterfaces: [{ transport: "JSONRPC", url: A2A_URL }],
+		});
+		await send(new A2AModule({ privateKey: KEY }));
+		const posts = calls.filter((c) => c.init?.method === "POST");
+		expect(posts.length).toBeGreaterThan(0);
+		for (const post of posts) {
+			expect(post.url).toBe(A2A_URL);
+			expect(header(post)).toMatch(/^Bearer adk1\./);
+		}
 	});
 });
