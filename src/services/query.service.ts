@@ -215,7 +215,10 @@ export class QueryService {
 				Promise.all([
 					type === ThreadType.WORKFLOW && inputTitle
 						? inputTitle
-						: this.generateTitle(query, options, signal),
+						: isA2A
+							? // Nobody reads a peer agent's thread title; don't spend a model call on it.
+								query.slice(0, 50)
+							: this.generateTitle(query, options, signal),
 					this.intentTriggerService.intentTriggering(query, undefined, signal),
 				]),
 			);

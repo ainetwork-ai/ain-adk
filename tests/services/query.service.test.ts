@@ -339,6 +339,25 @@ describe("QueryService.handleQuery on a new thread", () => {
 		await done;
 	});
 
+	it("spends no model call on a title for an A2A thread", async () => {
+		const h = makeNewThreadHarness();
+		const query = `${"객실 점유율 ".repeat(20)}알려줘`;
+		const done = drain(
+			h.service.handleQuery(
+				{ type: ThreadType.CHAT, userId: "peer" },
+				{ query },
+				true,
+			),
+		);
+		await new Promise((r) => setImmediate(r));
+		expect(h.fetch).toHaveBeenCalledTimes(1); // routing only
+		for (const open of h.fetchGates) open();
+		await done;
+		expect(JSON.stringify(h.createThread.mock.calls[0])).toContain(
+			`"${query.slice(0, 50)}"`,
+		);
+	});
+
 	it("passes the abort signal to title generation and routing", async () => {
 		const h = makeNewThreadHarness();
 		const signal = new AbortController().signal;
