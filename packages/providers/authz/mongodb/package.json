@@ -1,6 +1,6 @@
 {
   "name": "@ainetwork/adk-provider-authz-mongodb",
-  "version": "0.8.10",
+  "version": "0.9.0-beta.0",
   "author": "AI Network (https://ainetwork.ai)",
   "type": "module",
   "engines": {
@@ -17,6 +17,10 @@
       "default": "./dist/index.js"
     }
   },
+  "files": [
+    "dist",
+    "README.md"
+  ],
   "scripts": {
     "build": "tsup",
     "clean": "rm -rf dist"

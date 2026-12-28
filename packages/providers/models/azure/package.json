@@ -1,6 +1,6 @@
 {
   "name": "@ainetwork/adk-provider-model-azure",
-  "version": "0.8.10",
+  "version": "0.9.0-beta.0",
   "author": "AI Network (https://ainetwork.ai)",
   "type": "module",
   "engines": {
@@ -16,6 +16,10 @@
       "require": "./dist/index.cjs"
     }
   },
+  "files": [
+    "dist",
+    "README.md"
+  ],
   "scripts": {
     "build": "tsup",
     "clean": "rm -rf dist"
@@ -33,6 +37,5 @@
   "license": "MIT",
   "publishConfig": {
     "access": "public"
-  },
-  "gitHead": "36d311adf911c3539166e08bc2e6b7e240e8615c"
+  }
 }
