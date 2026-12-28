@@ -11,8 +11,8 @@ function makeProvider(): AzureOpenAI {
 }
 
 describe("AzureOpenAI.generateMessages history", () => {
-	it("maps history entries to role/content in order", () => {
-		const messages = makeProvider().generateMessages({
+	it("maps history entries to role/content in order", async () => {
+		const messages = await makeProvider().generateMessages({
 			query: "next",
 			systemPrompt: "sys",
 			history: [
@@ -29,9 +29,9 @@ describe("AzureOpenAI.generateMessages history", () => {
 		]);
 	});
 
-	it("does not read message metadata", () => {
+	it("does not read message metadata", async () => {
 		// Entries carry only role and text; there is no metadata to consult.
-		const messages = makeProvider().generateMessages({
+		const messages = await makeProvider().generateMessages({
 			query: "next",
 			history: [{ role: MessageRole.USER, text: "plain" }],
 		});
@@ -40,5 +40,15 @@ describe("AzureOpenAI.generateMessages history", () => {
 			{ role: "user", content: "plain" },
 			{ role: "user", content: "next" },
 		]);
+	});
+
+	// History TOOL entries carry no tool_call_id, so a "tool" turn would be
+	// rejected; they are replayed as assistant text.
+	it("replays a TOOL history entry as assistant text", async () => {
+		const messages = await makeProvider().generateMessages({
+			query: "next",
+			history: [{ role: MessageRole.TOOL, text: "도구 결과" }],
+		});
+		expect(messages[0]).toEqual({ role: "assistant", content: "도구 결과" });
 	});
 });

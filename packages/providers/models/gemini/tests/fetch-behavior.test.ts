@@ -50,7 +50,7 @@ beforeEach(() => {
 });
 
 describe("GeminiModel client configuration", () => {
-	it("passes a default httpOptions.timeout of 120000ms", () => {
+	it("passes a default httpOptions.timeout of 120000ms", async () => {
 		makeProvider();
 		expect(MockedGoogleGenAI).toHaveBeenCalledWith(
 			expect.objectContaining({
@@ -60,7 +60,7 @@ describe("GeminiModel client configuration", () => {
 		);
 	});
 
-	it("honors a configured timeout", () => {
+	it("honors a configured timeout", async () => {
 		makeProvider(5_000);
 		expect(MockedGoogleGenAI).toHaveBeenCalledWith(
 			expect.objectContaining({
@@ -69,7 +69,7 @@ describe("GeminiModel client configuration", () => {
 		);
 	});
 
-	it("supports the legacy positional constructor", () => {
+	it("supports the legacy positional constructor", async () => {
 		const provider = new GeminiModel("legacy-key", "gemini-test");
 		expect(provider).toBeInstanceOf(GeminiModel);
 		expect(MockedGoogleGenAI).toHaveBeenCalledWith(
@@ -82,9 +82,9 @@ describe("GeminiModel client configuration", () => {
 });
 
 describe("GeminiModel system prompt handling", () => {
-	it("does not inject the systemPrompt as a role:'model' message", () => {
+	it("does not inject the systemPrompt as a role:'model' message", async () => {
 		const provider = makeProvider();
-		const messages = provider.generateMessages({
+		const messages = await provider.generateMessages({
 			query: "hi",
 			systemPrompt: "You are helpful.",
 		});
@@ -101,7 +101,7 @@ describe("GeminiModel system prompt handling", () => {
 	it("sends the systemPrompt via config.systemInstruction on fetch", async () => {
 		mockGenerateContent.mockResolvedValue({ text: "ok" });
 		const provider = makeProvider();
-		const messages = provider.generateMessages({
+		const messages = await provider.generateMessages({
 			query: "hi",
 			systemPrompt: "You are helpful.",
 		});
@@ -120,7 +120,7 @@ describe("GeminiModel system prompt handling", () => {
 	it("sends the systemPrompt via config.systemInstruction on the streaming path", async () => {
 		mockGenerateContentStream.mockResolvedValue(fakeGeminiStream());
 		const provider = makeProvider();
-		const messages = provider.generateMessages({
+		const messages = await provider.generateMessages({
 			query: "hi",
 			systemPrompt: "You are helpful.",
 		});
@@ -173,8 +173,8 @@ describe("GeminiModel empty-tools guard", () => {
 });
 
 describe("GeminiModel.generateMessages history", () => {
-	it("maps history entries to role/content in order", () => {
-		const messages = makeProvider().generateMessages({
+	it("maps history entries to role/content in order", async () => {
+		const messages = await makeProvider().generateMessages({
 			query: "next",
 			systemPrompt: "sys",
 			history: [
@@ -191,9 +191,9 @@ describe("GeminiModel.generateMessages history", () => {
 		]);
 	});
 
-	it("does not read message metadata", () => {
+	it("does not read message metadata", async () => {
 		// Entries carry only role and text; there is no metadata to consult.
-		const messages = makeProvider().generateMessages({
+		const messages = await makeProvider().generateMessages({
 			query: "next",
 			history: [{ role: MessageRole.USER, text: "plain" }],
 		});

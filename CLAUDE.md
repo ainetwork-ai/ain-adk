@@ -13,7 +13,7 @@ The repository is a pnpm workspace that holds the SDK and its provider packages.
 ```
 packages/adk/                         @ainetwork/adk (the SDK): src/, tests/, tsup, jest (`@/` alias)
 packages/providers/<kind>/<name>/     @ainetwork/adk-provider-<kind>-<name>: index.ts entry, tests/
-  models/{azure,gemini}  memory/{mongodb,inmemory}  auth/{m365,google,firebase,next}  authz/mongodb
+  models/{azure,gemini}  memory/{mongodb,inmemory}  artifacts/localdisk  auth/{m365,google,firebase,next}  authz/mongodb
 packages/providers/tsconfig.json      base tsconfig the providers extend
 packages/providers/jest.config.cjs    one jest config for every provider's tests/
 ```

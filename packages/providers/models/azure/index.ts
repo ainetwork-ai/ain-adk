@@ -2,6 +2,7 @@ import {
 	type AssistantToolCallTurn,
 	BaseModel,
 	type ModelFetchOptions,
+	type ModelGenerateMessagesParams,
 	type ToolResultMessage,
 } from "@ainetwork/adk/modules";
 import type {
@@ -9,7 +10,10 @@ import type {
 	FetchResponse,
 	ToolCall,
 } from "@ainetwork/adk/types/connector";
-import { MessageRole } from "@ainetwork/adk/types/memory";
+import {
+	type ArtifactContentPart,
+	MessageRole,
+} from "@ainetwork/adk/types/memory";
 import type { ContextMessage } from "@ainetwork/adk/types/model-context";
 import type {
 	LLMStream,
@@ -21,6 +25,7 @@ import { AzureOpenAI as AzureOpenAIClient } from "openai";
 import type {
 	ChatCompletionMessageParam as CCMessageParam,
 	ChatCompletionChunk,
+	ChatCompletionContentPartImage,
 	ChatCompletionMessageFunctionToolCall,
 	ChatCompletionMessageToolCall,
 	ChatCompletionTool,
@@ -29,6 +34,14 @@ import type {
 const DEFAULT_TIMEOUT_MS = 120_000;
 const DEFAULT_MAX_RETRIES = 1;
 const PROVIDER = "azure-openai";
+const NATIVE_IMAGE_MIME_TYPES = new Set([
+	"image/png",
+	"image/jpeg",
+	"image/webp",
+	"image/gif",
+]);
+// ponytail: fixed per-request budget (raw bytes, ~20MB as base64); make it a constructor option if deployments differ
+const MAX_INLINE_BYTES = 15 * 1024 * 1024;
 
 export interface AzureOpenAIConfig {
 	endpoint?: string;
@@ -41,11 +54,16 @@ export interface AzureOpenAIConfig {
 	timeout?: number;
 	/** Maximum number of automatic retries. Defaults to 1. */
 	maxRetries?: number;
+	/** Send attached image artifacts as native content blocks. Defaults to
+	 * true; set false for deployments without vision input, which otherwise
+	 * reject the request. */
+	nativeInput?: boolean;
 }
 
 export class AzureOpenAI extends BaseModel<CCMessageParam, ChatCompletionTool> {
 	private client: AzureOpenAIClient;
 	private modelName: string;
+	private nativeInput: boolean;
 
 	constructor({
 		endpoint,
@@ -56,6 +74,7 @@ export class AzureOpenAI extends BaseModel<CCMessageParam, ChatCompletionTool> {
 		modelName,
 		timeout = DEFAULT_TIMEOUT_MS,
 		maxRetries = DEFAULT_MAX_RETRIES,
+		nativeInput = true,
 	}: AzureOpenAIConfig) {
 		super();
 		const options = {
@@ -69,6 +88,7 @@ export class AzureOpenAI extends BaseModel<CCMessageParam, ChatCompletionTool> {
 		};
 		this.client = new AzureOpenAIClient(options);
 		this.modelName = modelName;
+		this.nativeInput = nativeInput;
 	}
 
 	private getMessageRole(role: MessageRole) {
@@ -76,6 +96,9 @@ export class AzureOpenAI extends BaseModel<CCMessageParam, ChatCompletionTool> {
 			case MessageRole.USER:
 				return "user";
 			case MessageRole.MODEL:
+			// History TOOL messages carry no tool_call_id, so a "tool" turn
+			// would be rejected; replay them as assistant text.
+			case MessageRole.TOOL:
 				return "assistant";
 			case MessageRole.SYSTEM:
 				return "system";
@@ -110,20 +133,98 @@ export class AzureOpenAI extends BaseModel<CCMessageParam, ChatCompletionTool> {
 		});
 	}
 
-	generateMessages(params: {
-		query: string;
-		history?: ContextMessage[];
-		systemPrompt?: string;
-	}): CCMessageParam[] {
+	/**
+	 * Loads image artifacts among `parts` as image_url blocks while `budget`
+	 * (shared across one request, MAX_INLINE_BYTES) lasts. Anything skipped or
+	 * failing stays as the text fallback already serialized for that message.
+	 */
+	private async loadImageParts(
+		parts: unknown,
+		params: ModelGenerateMessagesParams,
+		budget: { usedBytes: number },
+	): Promise<ChatCompletionContentPartImage[]> {
+		const { resolveArtifactContent } = params;
+		if (!this.nativeInput || !resolveArtifactContent || !Array.isArray(parts)) {
+			return [];
+		}
+
+		const images: ChatCompletionContentPartImage[] = [];
+		for (const part of parts as ArtifactContentPart[]) {
+			if (
+				part?.kind !== "artifact" ||
+				!part.mimeType ||
+				!NATIVE_IMAGE_MIME_TYPES.has(part.mimeType) ||
+				part.size === undefined ||
+				budget.usedBytes + part.size > MAX_INLINE_BYTES
+			) {
+				continue;
+			}
+			try {
+				const { body } = await resolveArtifactContent(part.artifactId);
+				budget.usedBytes += part.size;
+				images.push({
+					type: "image_url",
+					image_url: {
+						url: `data:${part.mimeType};base64,${Buffer.from(body).toString("base64")}`,
+					},
+				});
+			} catch (error) {
+				loggers.model.warn(`[${PROVIDER}] artifact load failed`, {
+					artifactId: part.artifactId,
+					error: error instanceof Error ? error.message : String(error),
+				});
+			}
+		}
+		return images;
+	}
+
+	async generateMessages(
+		params: ModelGenerateMessagesParams,
+	): Promise<CCMessageParam[]> {
 		const { query, history = [], systemPrompt } = params;
 		const messages: CCMessageParam[] = !systemPrompt
 			? []
 			: [{ role: "system", content: systemPrompt.trim() }];
-		const sessionContent: CCMessageParam[] = history.map((entry) => ({
-			role: this.getMessageRole(entry.role),
-			content: entry.text,
-		}));
-		const userContent: CCMessageParam = { role: "user", content: query };
+		const budget = { usedBytes: 0 };
+		const images = await this.loadImageParts(params.input?.parts, params, budget);
+		// Earlier user turns keep their images at their original position, so
+		// the request prefix stays identical across turns (prompt caching).
+		// Loaded newest first: when the byte budget runs out, the oldest drop.
+		// ponytail: user turns only (assistant content cannot carry images
+		// here); tool-generated images are not replayed.
+		const historyImages = new Map<
+			ContextMessage,
+			ChatCompletionContentPartImage[]
+		>();
+		for (const entry of [...history].reverse()) {
+			if (entry.role === MessageRole.USER) {
+				historyImages.set(
+					entry,
+					await this.loadImageParts(entry.artifacts, params, budget),
+				);
+			}
+		}
+		const sessionContent: CCMessageParam[] = history.map(
+			(entry): CCMessageParam => {
+				const replayed = historyImages.get(entry);
+				if (replayed?.length) {
+					return {
+						role: "user",
+						content: [{ type: "text", text: entry.text }, ...replayed],
+					};
+				}
+				return {
+					role: this.getMessageRole(entry.role),
+					content: entry.text,
+				};
+			},
+		);
+		const userContent: CCMessageParam = {
+			role: "user",
+			content: images.length
+				? [{ type: "text", text: query }, ...images]
+				: query,
+		};
 		return messages.concat(sessionContent).concat(userContent);
 	}
 

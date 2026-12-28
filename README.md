@@ -13,6 +13,7 @@ The SDK documentation, including the [0.9 migration notes](./packages/adk/README
 | `@ainetwork/adk-provider-model-gemini` | [`packages/providers/models/gemini`](./packages/providers/models/gemini/) | Google Gemini models |
 | `@ainetwork/adk-provider-memory-mongodb` | [`packages/providers/memory/mongodb`](./packages/providers/memory/mongodb/) | Persistent memory in MongoDB |
 | `@ainetwork/adk-provider-memory-inmemory` | [`packages/providers/memory/inmemory`](./packages/providers/memory/inmemory/) | Non-persistent in-memory store for agent state and conversation history |
+| `@ainetwork/adk-provider-artifact-localdisk` | [`packages/providers/artifacts/localdisk`](./packages/providers/artifacts/localdisk/) | Local-disk artifact store; a directory shared between agents works as a shared drive for exchanging files by link |
 | `@ainetwork/adk-provider-auth-m365` | [`packages/providers/auth/m365`](./packages/providers/auth/m365/) | Microsoft 365 (Entra ID) token authentication |
 | `@ainetwork/adk-provider-auth-google` | [`packages/providers/auth/google`](./packages/providers/auth/google/) | Google identity token authentication |
 | `@ainetwork/adk-provider-auth-firebase` | [`packages/providers/auth/firebase`](./packages/providers/auth/firebase/) | Firebase authentication |

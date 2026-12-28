@@ -2,6 +2,7 @@ import {
 	type AssistantToolCallTurn,
 	BaseModel,
 	type ModelFetchOptions,
+	type ModelGenerateMessagesParams,
 	type ToolResultMessage,
 } from "@ainetwork/adk/modules";
 import type {
@@ -9,7 +10,10 @@ import type {
 	FetchResponse,
 	ToolCall,
 } from "@ainetwork/adk/types/connector";
-import { MessageRole } from "@ainetwork/adk/types/memory";
+import {
+	type ArtifactContentPart,
+	MessageRole,
+} from "@ainetwork/adk/types/memory";
 import type { ContextMessage } from "@ainetwork/adk/types/model-context";
 import type {
 	LLMStream,
@@ -30,6 +34,15 @@ import {
 
 const DEFAULT_TIMEOUT_MS = 120_000;
 const PROVIDER = "gemini";
+const NATIVE_INPUT_MIME_TYPES = new Set([
+	"image/png",
+	"image/jpeg",
+	"image/webp",
+	"image/gif",
+	"application/pdf",
+]);
+// ponytail: fixed per-request budget; 14MB raw is ~18.7MB as base64, leaving headroom under Gemini's 20MB inline request cap for text and history
+const MAX_INLINE_BYTES = 14 * 1024 * 1024;
 
 // Sentinel role used to carry the system prompt inside the message array
 // until fetch time, where it is extracted into config.systemInstruction.
@@ -41,11 +54,16 @@ export interface GeminiModelConfig {
 	modelName: string;
 	/** Request timeout in milliseconds. Defaults to 120000 (2 minutes). */
 	timeout?: number;
+	/** Send attached image/PDF artifacts as native content blocks. Defaults to
+	 * true; set false for deployments without vision input, which otherwise
+	 * reject the request. */
+	nativeInput?: boolean;
 }
 
 export class GeminiModel extends BaseModel<Content, FunctionDeclaration> {
 	private client: GoogleGenAI;
 	private modelName: string;
+	private nativeInput: boolean;
 
 	constructor(config: GeminiModelConfig);
 	/** @deprecated Use the config-object constructor instead. */
@@ -61,6 +79,7 @@ export class GeminiModel extends BaseModel<Content, FunctionDeclaration> {
 			httpOptions: { timeout: config.timeout ?? DEFAULT_TIMEOUT_MS },
 		});
 		this.modelName = config.modelName;
+		this.nativeInput = config.nativeInput ?? true;
 	}
 
 	private getMessageRole(role: MessageRole) {
@@ -128,11 +147,55 @@ export class GeminiModel extends BaseModel<Content, FunctionDeclaration> {
 		};
 	}
 
-	generateMessages(params: {
-		query: string;
-		history?: ContextMessage[];
-		systemPrompt?: string;
-	}): Content[] {
+	/**
+	 * Loads image/PDF artifacts among `parts` as inlineData parts while
+	 * `budget` (shared across one request, MAX_INLINE_BYTES) lasts. Anything
+	 * skipped or failing stays as the text fallback already serialized for
+	 * that message.
+	 */
+	private async loadInlineParts(
+		parts: unknown,
+		params: ModelGenerateMessagesParams,
+		budget: { usedBytes: number },
+	): Promise<Part[]> {
+		const { resolveArtifactContent } = params;
+		if (!this.nativeInput || !resolveArtifactContent || !Array.isArray(parts)) {
+			return [];
+		}
+
+		const inlineParts: Part[] = [];
+		for (const part of parts as ArtifactContentPart[]) {
+			if (
+				part?.kind !== "artifact" ||
+				!part.mimeType ||
+				!NATIVE_INPUT_MIME_TYPES.has(part.mimeType) ||
+				part.size === undefined ||
+				budget.usedBytes + part.size > MAX_INLINE_BYTES
+			) {
+				continue;
+			}
+			try {
+				const { body } = await resolveArtifactContent(part.artifactId);
+				budget.usedBytes += part.size;
+				inlineParts.push({
+					inlineData: {
+						mimeType: part.mimeType,
+						data: Buffer.from(body).toString("base64"),
+					},
+				});
+			} catch (error) {
+				loggers.model.warn(`[${PROVIDER}] artifact load failed`, {
+					artifactId: part.artifactId,
+					error: error instanceof Error ? error.message : String(error),
+				});
+			}
+		}
+		return inlineParts;
+	}
+
+	async generateMessages(
+		params: ModelGenerateMessagesParams,
+	): Promise<Content[]> {
 		const { query, history = [], systemPrompt } = params;
 		const messages: Content[] = !systemPrompt
 			? []
@@ -142,11 +205,33 @@ export class GeminiModel extends BaseModel<Content, FunctionDeclaration> {
 						parts: [{ text: systemPrompt.trim() }],
 					},
 				];
+		const budget = { usedBytes: 0 };
+		const inputParts = await this.loadInlineParts(
+			params.input?.parts,
+			params,
+			budget,
+		);
+		// Earlier user turns keep their files at their original position, so
+		// the request prefix stays identical across turns (context caching).
+		// Loaded newest first: when the byte budget runs out, the oldest drop.
+		// ponytail: user turns only; tool-generated files are not replayed.
+		const historyParts = new Map<ContextMessage, Part[]>();
+		for (const entry of [...history].reverse()) {
+			if (entry.role === MessageRole.USER) {
+				historyParts.set(
+					entry,
+					await this.loadInlineParts(entry.artifacts, params, budget),
+				);
+			}
+		}
 		const sessionContent: Content[] = history.map((entry) => ({
 			role: this.getMessageRole(entry.role),
-			parts: [{ text: entry.text }],
+			parts: [{ text: entry.text }, ...(historyParts.get(entry) ?? [])],
 		}));
-		const userContent: Content = { role: "user", parts: [{ text: query }] };
+		const userContent: Content = {
+			role: "user",
+			parts: [{ text: query }, ...inputParts],
+		};
 		return messages.concat(sessionContent).concat(userContent);
 	}
 
