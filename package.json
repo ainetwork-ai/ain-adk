@@ -14,9 +14,13 @@
     "clean": "pnpm -r run clean",
     "test": "pnpm test:adk && pnpm test:providers",
     "test:adk": "pnpm --filter @ainetwork/adk test",
-    "test:providers": "jest -c packages/providers/jest.config.cjs"
+    "test:providers": "jest -c packages/providers/jest.config.cjs",
+    "changeset": "changeset",
+    "version-packages": "changeset version && pnpm install --lockfile-only",
+    "release": "pnpm build && changeset publish"
   },
   "devDependencies": {
+    "@changesets/cli": "^3.2.0",
     "@types/jest": "^30.0.0",
     "jest": "^30.5.2",
     "ts-jest": "^29.4.15",

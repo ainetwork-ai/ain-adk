@@ -48,10 +48,7 @@
 		"biome": "npx @biomejs/biome check",
 		"biome:write": "npx @biomejs/biome check --write",
 		"test": "jest --passWithNoTests",
-		"prepare": "husky",
-		"release": "release-it",
-		"release:beta:first": "release-it --no-increment --preRelease=beta --npm.tag=beta",
-		"release:beta": "release-it --preRelease=beta --npm.tag=beta"
+		"prepare": "husky"
 	},
 	"keywords": [],
 	"license": "MIT",
@@ -66,7 +63,6 @@
 		"eslint": "^9.39.5",
 		"husky": "^9.1.7",
 		"jest": "^30.5.2",
-		"release-it": "^19.2.4",
 		"supertest": "^7.3.2",
 		"ts-jest": "^29.4.15",
 		"ts-node": "^10.9.2",
