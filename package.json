@@ -15,13 +15,18 @@
     "test": "pnpm test:adk && pnpm test:providers",
     "test:adk": "pnpm --filter @ainetwork/adk test",
     "test:providers": "jest -c packages/providers/jest.config.cjs",
+    "lint": "biome check",
+    "lint:write": "biome check --write",
+    "prepare": "husky",
     "changeset": "changeset",
     "version-packages": "changeset version && pnpm install --lockfile-only",
     "release": "pnpm build && changeset publish"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.0.4",
     "@changesets/cli": "^3.2.0",
     "@types/jest": "^30.0.0",
+    "husky": "^9.1.7",
     "jest": "^30.5.2",
     "ts-jest": "^29.4.15",
     "tsup": "^8.5.1",

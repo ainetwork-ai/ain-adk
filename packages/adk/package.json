@@ -45,15 +45,11 @@
 		"prebuild": "pnpm clean",
 		"build": "tsup",
 		"clean": "rm -rf dist",
-		"biome": "npx @biomejs/biome check",
-		"biome:write": "npx @biomejs/biome check --write",
-		"test": "jest --passWithNoTests",
-		"prepare": "husky"
+		"test": "jest --passWithNoTests"
 	},
 	"keywords": [],
 	"license": "MIT",
 	"devDependencies": {
-		"@biomejs/biome": "2.0.4",
 		"@eslint/js": "^9.39.5",
 		"@types/cors": "^2.8.19",
 		"@types/express": "^5.0.6",
@@ -61,7 +57,6 @@
 		"@types/node": "^24.19.5",
 		"@types/supertest": "^7.2.1",
 		"eslint": "^9.39.5",
-		"husky": "^9.1.7",
 		"jest": "^30.5.2",
 		"supertest": "^7.3.2",
 		"ts-jest": "^29.4.15",

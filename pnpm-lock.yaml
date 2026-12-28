@@ -8,12 +8,18 @@ importers:
 
   .:
     devDependencies:
+      '@biomejs/biome':
+        specifier: 2.0.4
+        version: 2.0.4
       '@changesets/cli':
         specifier: ^3.2.0
         version: 3.2.0
       '@types/jest':
         specifier: ^30.0.0
         version: 30.0.0
+      husky:
+        specifier: ^9.1.7
+        version: 9.1.7
       jest:
         specifier: ^30.5.2
         version: 30.5.2(@types/node@24.19.5)(ts-node@10.9.2(@types/node@24.19.5)(typescript@5.9.3))
@@ -141,9 +147,6 @@ importers:
         specifier: ^5.0.0
         version: 5.0.0(winston@3.19.0)
     devDependencies:
-      '@biomejs/biome':
-        specifier: 2.0.4
-        version: 2.0.4
       '@eslint/js':
         specifier: ^9.39.5
         version: 9.39.5
@@ -165,9 +168,6 @@ importers:
       eslint:
         specifier: ^9.39.5
         version: 9.39.5(jiti@2.7.0)
-      husky:
-        specifier: ^9.1.7
-        version: 9.1.7
       jest:
         specifier: ^30.5.2
         version: 30.5.2(@types/node@24.19.5)(ts-node@10.9.2(@types/node@24.19.5)(typescript@5.9.3))
