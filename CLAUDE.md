@@ -75,7 +75,7 @@ pnpm release      # release-it
    - `query.service.ts`: Query processing with intent detection and fulfillment
    - `thread.service.ts`: Thread management operations
    - `a2a.service.ts`: A2A protocol operations
-   - `intents/trigger.service.ts`: Intent router: picks the set of relevant intents (structured output; malformed output falls back to no intent)
+   - `intents/trigger.service.ts`: Intent router: picks the set of relevant intents (structured output, retried once without the schema if the model rejects it; malformed output falls back to no intent)
    - `intents/fulfill.service.ts`: Fulfills the matched intents with one tool loop (executor intents run first)
    - `tool-calling.service.ts`: The tool loop (concurrent tool calls, A2A call limits, final no-tools answer after the iteration cap)
 
@@ -164,12 +164,12 @@ The project uses environment variables for configuration. Key variables include:
 
 A router picks the set of relevant intents and one tool loop handles them all. There is no subquery decomposition and no aggregation step.
 
-- `IntentTriggerService` asks the model (structured output) which intents are relevant and returns `{ intents }`. Malformed output falls back to no intent with a warning.
+- `IntentTriggerService` asks the model (structured output) which intents are relevant and returns `{ intents }`. If the call with `responseSchema` fails it retries once without it, and a model that answered 400 is routed without the schema from then on; a markdown fence around the JSON is tolerated. Malformed output falls back to no intent with a warning.
 - Mode: `DISABLE_MULTI_INTENTS=true|1` or `intentMode: "single"` keeps at most one intent; the default (`"multi"`) keeps all relevant intents.
 - `IntentFulfillService` runs ONE tool loop for all matched prompt intents. "Executor" intents (a stream from `onIntentFulfill`, or a mapped workflow) are either the response (exactly one matched intent) or run first, one after another, with their text fed to the loop as prior results. A mapped workflow that fails before its first event is answered by the tool loop.
 - `ToolCallingService.run`: tool calls of one model turn run concurrently (A2A calls to the same agent are queued); A2A tools take a model-written `request` argument; the same agent can be asked up to `MAX_A2A_CALLS_PER_AGENT` (3) times and an identical repeated request is rejected; a failed A2A call is returned as an error result and may be retried (it counts toward neither the duplicate guard nor the call limit), and after `MAX_A2A_FAILURES_PER_AGENT` (2) failures of one agent further calls to it are rejected; after `MAX_TOOL_ITERATIONS` (15) one final no-tools model call produces the answer.
 - `toModelHistory(thread, turn?)` (`src/utils/model-context.ts`) is the only projection from a stored thread to model context (`{ role, text }`); thinking messages are excluded and turn-scoped context (attached documents, prior executor results) never touches `thread.messages`.
-- Cancellation: `handleQuery(..., isA2A?, signal?)` / `AINAgent.query(..., signal?)`; interrupted answers with text are saved with `metadata.interrupted: true`. An abort during routing stores nothing; `/query/stream` aborts when the response closes before it ended (`streamEventsToSSE` `stopOnDisconnect: true` in `src/utils/sse-stream.ts`), while the other SSE endpoints (default `false`) run to completion and store their results; hooks receive an optional `signal`.
+- Cancellation: `handleQuery(..., isA2A?, signal?)` / `AINAgent.query(..., signal?)`; interrupted answers with text are saved with `metadata.interrupted: true`. An abort during routing stores nothing; `/query/stream` and the workflow template run (which stores nothing) abort when the response closes before it ended (`streamEventsToSSE` `stopOnDisconnect: true` in `src/utils/sse-stream.ts`), while the SSE endpoints that store results (default `false`) run to completion; hooks receive an optional `signal`.
 
 ### Workflow System
 

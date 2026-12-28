@@ -79,7 +79,6 @@ function disconnectAfter(port: number, marker: string) {
 	});
 }
 
-/** A promise opened by hand, so the generator waits on the test, not on a timer. */
 /** Counts writes the server attempts on a response that is already closed. */
 function countWritesAfterClose() {
 	const counter = { count: 0 };
@@ -93,6 +92,7 @@ function countWritesAfterClose() {
 	return counter;
 }
 
+/** A promise opened by hand, so the generator waits on the test, not on a timer. */
 function gate() {
 	let open!: () => void;
 	const opened = new Promise<void>((r) => {

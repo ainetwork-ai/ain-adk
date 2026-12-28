@@ -14,7 +14,8 @@ const lastOptions = () =>
 	(streamEventsToSSE as jest.Mock).mock.calls.at(-1)?.[2];
 
 // Only the chat stream stops on client disconnect; persisted runs (workflow
-// execution, slot fill, advice, template run) must finish and store results.
+// execution, slot fill, advice) must finish and store results. A template run
+// stores nothing, so it stops too.
 describe("streamEventsToSSE stopOnDisconnect per controller", () => {
 	beforeEach(() => jest.clearAllMocks());
 
@@ -50,7 +51,7 @@ describe("streamEventsToSSE stopOnDisconnect per controller", () => {
 		expect(lastOptions().stopOnDisconnect).toBeUndefined();
 	});
 
-	it("workflow template run stream does not", async () => {
+	it("workflow template run stream stops too (it stores nothing)", async () => {
 		const memoryModule = {
 			getWorkflowTemplateMemory: () => ({
 				getTemplate: async () => ({ templateId: "x1" }),
@@ -61,6 +62,6 @@ describe("streamEventsToSSE stopOnDisconnect per controller", () => {
 			{} as never,
 		).handleRunTemplateStream(req, res(), jest.fn());
 		expect(streamEventsToSSE).toHaveBeenCalledTimes(1);
-		expect(lastOptions().stopOnDisconnect).toBeUndefined();
+		expect(lastOptions().stopOnDisconnect).toBe(true);
 	});
 });
