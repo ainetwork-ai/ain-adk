@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 This is the AI Network Agent Development Kit (AIN-ADK), a TypeScript library for building AI agents with multi-protocol support. The library enables seamless integration with both MCP (Model Context Protocol) and A2A (Agent-to-Agent) communication protocols.
 
-The repository is a pnpm workspace that holds the SDK and its provider packages. All ten published packages share one version (one Changesets `fixed` group).
+The repository is a pnpm workspace that holds the SDK and its provider packages. All published packages share one version (one Changesets `fixed` group).
 
 ## Repository Layout
 
@@ -16,10 +16,9 @@ packages/providers/<kind>/<name>/     @ainetwork/adk-provider-<kind>-<name>: ind
   models/{azure,gemini}  memory/{mongodb,inmemory}  auth/{m365,google,firebase,next}  authz/mongodb
 packages/providers/tsconfig.json      base tsconfig the providers extend
 packages/providers/jest.config.cjs    one jest config for every provider's tests/
-examples/                             private sample agents (never published)
 ```
 
-- Providers depend on the SDK with `workspace:^` in `peerDependencies` and `devDependencies`; examples use `workspace:*`. `pnpm publish` (run by `changeset publish`) replaces them with the released version range.
+- Providers depend on the SDK with `workspace:^` in `peerDependencies` and `devDependencies`. `pnpm publish` (run by `changeset publish`) replaces them with the released version range.
 - Every user-facing change to a published package adds a changeset (`pnpm changeset`) in the same commit or PR. The repository is in Changesets prerelease mode (`.changeset/pre.json`, tag `beta`).
 - Providers import the SDK through its package exports, which point at `packages/adk/dist`: build the SDK before building or testing providers (`pnpm build` does).
 

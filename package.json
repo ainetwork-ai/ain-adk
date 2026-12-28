@@ -14,7 +14,7 @@
     "clean": "pnpm -r run clean",
     "test": "pnpm test:adk && pnpm test:providers",
     "test:adk": "pnpm --filter @ainetwork/adk test",
-    "test:providers": "jest -c packages/providers/jest.config.cjs",
+    "test:providers": "pnpm --filter @ainetwork/adk build && jest -c packages/providers/jest.config.cjs",
     "lint": "biome check",
     "lint:write": "biome check --write",
     "prepare": "husky",

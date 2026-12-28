@@ -38,11 +38,7 @@ pnpm add @ainetwork/adk
 - Node.js >= 20
 - TypeScript >= 5.8
 
-## Getting Start
-
-To see how to use this package in your project, check out our comprehensive examples:
-
-👉 **[View Examples](https://github.com/ainetwork-ai/ain-adk/tree/main/examples)**
+## Providers
 
 Model, memory, auth and authz implementations are published as separate `@ainetwork/adk-provider-*` packages from the same [repository](https://github.com/ainetwork-ai/ain-adk).
 
