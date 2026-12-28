@@ -356,6 +356,7 @@ loggers.model.error('Model API error');
   - Uses the `@a2a-js/sdk` JSON-RPC transport
   - Supports JSON-RPC responses and SDK-managed SSE streaming responses
   - A2A `contextId` is treated as the AIN-ADK thread ID
+  - **Security:** `/a2a` is not behind the auth (or authz) middleware. It takes the user id from the message's `metadata.agentId` and the thread id from `contextId` as sent, so a caller can continue any thread of any user id it names: that thread's history goes into the model context of the answer it gets back, and its question and the answer are appended to the thread (an unknown thread id creates the thread). Expose it only to trusted peer agents: a private network, an authenticating gateway in front of it, or equivalent.
 
 ## Build System
 
