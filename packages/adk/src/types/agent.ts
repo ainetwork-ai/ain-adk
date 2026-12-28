@@ -49,6 +49,22 @@ export type AinAgentManifest = {
 	url?: string;
 };
 
+/**
+ * How the `/a2a` endpoint accepts requests. Without it, `/a2a` is not mounted.
+ *
+ * - `{ auth: "wallet", trustedAgents }`: requests must carry a token signed by
+ *   one of the listed agent addresses; the signer is the thread owner.
+ * - `{ auth: "none" }`: no verification; the caller-supplied identity
+ *   (`metadata.agentId`) is trusted. Only for a network you trust.
+ */
+export type A2AOptions =
+	| { auth: "none" }
+	| {
+			auth: "wallet";
+			/** Addresses (0x + 40 hex, any casing) allowed to call this agent. */
+			trustedAgents: string[];
+	  };
+
 export class AinHttpError extends Error {
 	public status?: StatusCodes;
 

@@ -64,10 +64,14 @@ export class A2AService implements AgentExecutor {
 		// A2A context ID === AIN ADK thread ID
 		const threadId = userMessage.contextId!; // TODO: no context id case
 
-		const { agentId, type } = userMessage.metadata as {
+		const { agentId: claimedAgentId, type } = userMessage.metadata as {
 			agentId: string;
 			type: ThreadType;
 		};
+		// A verified caller (wallet auth) owns the thread; the request's own
+		// metadata.agentId is trusted only when /a2a runs without auth.
+		const caller = requestContext.context?.user;
+		const agentId = caller?.isAuthenticated ? caller.userName : claimedAgentId;
 		const existingTask = requestContext.task;
 
 		const taskId = existingTask?.id || randomUUID();
