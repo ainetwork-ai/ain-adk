@@ -42,7 +42,9 @@ pnpm add @ainetwork/adk
 
 To see how to use this package in your project, check out our comprehensive examples:
 
-👉 **[View Examples](https://github.com/ainetwork-ai/ain-adk-providers/tree/main/examples)**
+👉 **[View Examples](https://github.com/ainetwork-ai/ain-adk/tree/main/examples)**
+
+Model, memory, auth and authz implementations are published as separate `@ainetwork/adk-provider-*` packages from the same [repository](https://github.com/ainetwork-ai/ain-adk).
 
 ## Architecture
 
@@ -189,44 +191,25 @@ Benefits:
 
 ## Development
 
+The SDK is `packages/adk` in the [ain-adk monorepo](https://github.com/ainetwork-ai/ain-adk), a pnpm workspace that also holds the provider packages. Run the commands from the repository root.
+
 ### Scripts
 
 ```bash
-# Install (this repo uses pnpm)
 pnpm install
-
-# Build
-pnpm build          # Build both ESM and CJS distributions (tsup)
-
-# Code quality
-pnpm biome          # Check code with Biome
-pnpm biome:write    # Check and auto-fix with Biome
-
-# Testing
-pnpm test           # Run Jest tests
-pnpm test path/to/file.test.ts
-
-# Clean
+pnpm build          # Build every package; the SDK first (tsup, ESM and CJS)
+pnpm lint           # Check packages/adk/src with Biome
+pnpm lint:write     # Check and auto-fix with Biome
+pnpm test           # Run the SDK's and the providers' Jest tests
+pnpm --filter @ainetwork/adk test tests/path/to/file.test.ts   # One SDK test file
 pnpm clean          # Remove build artifacts
-
-# Release
-pnpm release        # release-it
 ```
 
-### Releasing a beta
+### Releases and betas
 
-Prerelease versions are published under the npm dist-tag `beta`; the `latest` tag is not touched, so `npm install @ainetwork/adk` keeps resolving to the last stable version.
-
-```bash
-pnpm release:beta:first   # publishes the version already in package.json (0.9.0-beta.0) as is
-pnpm release:beta         # bumps to the next beta (0.9.0-beta.1, -beta.2, ...) and publishes it
-```
-
-Both run release-it, so they build, publish to npm, commit, tag `<version>` (e.g. `0.9.0-beta.0`, like the existing `0.8.10` tags) and push. `main` carries the next version, so betas are cut from `main`; the previous stable line is maintained on the `0.8.x` branch. Run them on `main` (with `origin/main` as its upstream) and a clean working tree, logged in to npm (`npm whoami`): npm publishes before the push, so a push that git refuses leaves a published version with an unpushed tag. `pnpm release:beta --release-version` prints the version that would be published. `--dry-run` shows every step, but for `release:beta` it still rewrites the version in `package.json` (`git checkout package.json` afterwards).
+The SDK and the provider packages are released together with Changesets and always share one version; see "Releasing" in the [repository README](https://github.com/ainetwork-ai/ain-adk#releasing). Prerelease versions are published under the npm dist-tag `beta`; the `latest` tag is not touched, so `npm install @ainetwork/adk` keeps resolving to the last stable version.
 
 Consumers install a beta with `pnpm add @ainetwork/adk@beta` (whatever `beta` points to now) or pin an exact version, e.g. `"@ainetwork/adk": "0.9.0-beta.0"`. A range like `^0.9.0` does not match prereleases; `^0.9.0-beta.0` matches the betas and the later 0.9.x releases.
-
-To promote, release the final version from `main`: `pnpm release 0.9.0` publishes `0.9.0` under `latest`. Until then, patches to the stable line are released from `0.8.x` with `pnpm release` (they publish under `latest`); once 0.9.0 is out, a later 0.8 patch must be published with `--npm.tag=<another tag>` so it does not take `latest` back. The `beta` tag keeps pointing at the last beta until the next beta is published (`npm dist-tag rm @ainetwork/adk beta` removes it).
 
 ## Migrating to 0.9.0 (beta)
 
@@ -415,7 +398,7 @@ const agent = new AINAgent(manifest, {
 1. Follow the established code conventions (tabs, double quotes)
 2. Use TypeScript strict mode
 3. Add appropriate service-specific logging
-4. Run `pnpm biome:write` and `pnpm test` before submitting
+4. Run `pnpm lint:write` and `pnpm test` before submitting
 5. Maintain the modular architecture
 6. Update JSDoc comments when changing function signatures
 7. Add streaming support when implementing new query handlers

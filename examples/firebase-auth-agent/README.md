@@ -4,9 +4,10 @@ A sample agent that demonstrates Firebase authentication integration with AIN AD
 
 ## Setup
 
-1. Install dependencies:
+1. Install and build from the repository root (this example is a workspace member):
 ```bash
-npm install
+pnpm install
+pnpm build
 ```
 
 2. Set up environment variables in `.env`:
