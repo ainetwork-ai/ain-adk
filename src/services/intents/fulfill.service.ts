@@ -365,7 +365,11 @@ export class IntentFulfillService {
 		intents: Intent[],
 		signal?: AbortSignal,
 	): AsyncGenerator<StreamEvent> {
-		const prompt = await fulfillPrompt(this.memoryModule, intents);
+		const prompt = await fulfillPrompt(
+			this.memoryModule,
+			intents,
+			turn.priorResults.length > 0,
+		);
 
 		const modelInstance = this.modelModule.getModel();
 		const messages = modelInstance.generateMessages({

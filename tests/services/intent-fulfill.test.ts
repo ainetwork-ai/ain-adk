@@ -161,6 +161,9 @@ describe("IntentFulfillService.intentFulfill", () => {
 		await fulfill(ctx, [{ subquery: QUERY }]);
 		expect(ctx.runs).toHaveLength(1);
 		expect(ctx.runs[0].messages[0].systemPrompt).not.toContain("<intent");
+		expect(ctx.runs[0].messages[0].systemPrompt).not.toContain(
+			"<earlier_results>",
+		);
 		expect(ctx.runs[0].messages[0].query).toBe(QUERY);
 	});
 
@@ -251,6 +254,8 @@ describe("IntentFulfillService.intentFulfill", () => {
 		});
 		expect(systemPrompt).toContain("PROMPT-sales");
 		expect(systemPrompt).not.toContain("PROMPT-report");
+		// The user never saw the executor's text, so the model is told to carry it.
+		expect(systemPrompt).toContain("<earlier_results>");
 	});
 
 	it("workflow + prompt intent, workflow fails before first event → still answers", async () => {

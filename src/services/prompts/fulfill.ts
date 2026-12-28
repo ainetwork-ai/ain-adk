@@ -4,6 +4,7 @@ import type { Intent } from "@/types/memory";
 async function fulfillPrompt(
 	memoryModule: MemoryModule,
 	intents: Intent[] = [],
+	hasEarlierResults = false,
 ): Promise<string> {
 	const agentMemory = memoryModule.getAgentMemory();
 	const agentPrompt = agentMemory ? await agentMemory.getAgentPrompt() : "";
@@ -48,7 +49,16 @@ Refer to the usage instructions below for each <tool_type>.
 </A2A_Tool>
 
 ${agentPrompt}
-
+${
+	hasEarlierResults
+		? `
+<earlier_results>
+   The assistant messages placed right before the user's request were produced for this same request by other parts of the system (a workflow or a handler). The user has NOT seen them.
+   Your final response MUST contain their content in full, with every table, number and statistic exactly as given: do NOT summarize, round, or omit any of it, and do NOT refer to it as something already shown. Then add what the remaining part of the request needs.
+</earlier_results>
+`
+		: ""
+}
 ${intents
 	.map(
 		(intent) =>
