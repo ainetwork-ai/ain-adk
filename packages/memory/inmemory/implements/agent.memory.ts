@@ -2,7 +2,6 @@ import type { IAgentMemory } from "@ainetwork/adk/modules";
 
 export class InMemoryAgent implements IAgentMemory {
 	private agentPrompt = "";
-	private aggregatePrompt = "";
 	private generateTitlePrompt = "";
 	private singleTriggerPrompt = "";
 	private multiTriggerPrompt = "";
@@ -16,10 +15,6 @@ export class InMemoryAgent implements IAgentMemory {
 
 	public async updateAgentPrompt(prompt: string): Promise<void> {
 		this.agentPrompt = prompt;
-	}
-
-	public async getAggregatePrompt(): Promise<string> {
-		return this.aggregatePrompt;
 	}
 
 	public async getGenerateTitlePrompt(): Promise<string> {

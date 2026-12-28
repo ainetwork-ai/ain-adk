@@ -50,18 +50,6 @@ export class MongoDBAgent implements IAgentMemory {
 		}, "updateAgentPrompt()");
 	}
 
-	public async getAggregatePrompt(): Promise<string> {
-		return this.executeWithRetry(async () => {
-			const timeout = this.getOperationTimeout();
-			const metadata = await AgentModel.findOne({
-				id: "aggregate_prompt",
-			})
-				.maxTimeMS(timeout)
-				.lean<PromptDocument>();
-			return metadata?.prompt || "";
-		}, "getAggregatePrompt()");
-	}
-
 	public async getGenerateTitlePrompt(): Promise<string> {
 		return this.executeWithRetry(async () => {
 			const timeout = this.getOperationTimeout();
