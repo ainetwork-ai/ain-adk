@@ -15,18 +15,43 @@ import type { QueryService } from "./query.service.js";
  */
 export class A2AService implements AgentExecutor {
 	private queryService: QueryService;
-	private canceledTasks: Set<string> = new Set<string>();
+	/** Running tasks by the SDK's task id; removed when the task ends. */
+	private running = new Map<
+		string,
+		{
+			controller: AbortController;
+			eventBus: ExecutionEventBus;
+			threadId: string;
+		}
+	>();
 
 	constructor(queryService: QueryService) {
 		this.queryService = queryService;
 	}
 
+	/** Called by the SDK for tasks/cancel (after its own owner check). */
 	public cancelTask = async (
 		taskId: string,
 		_eventBus: ExecutionEventBus,
 	): Promise<void> => {
-		this.canceledTasks.add(taskId);
+		this.abortTask(taskId);
 	};
+
+	/**
+	 * Aborts a running task: its query stops (see QueryService.handleQuery)
+	 * and its final `canceled` status is published here, once. Returns false
+	 * when the task is not running or was already aborted.
+	 */
+	public abortTask(taskId: string): boolean {
+		const run = this.running.get(taskId);
+		if (!run || run.controller.signal.aborted) return false;
+		run.controller.abort();
+		loggers.server.info(`Task ${taskId} was canceled.`);
+		run.eventBus.publish(
+			this.createTaskStatusUpdateEvent(taskId, run.threadId, "canceled"),
+		);
+		return true;
+	}
 
 	private createTaskStatusUpdateEvent = (
 		taskId: string,
@@ -74,7 +99,8 @@ export class A2AService implements AgentExecutor {
 		const agentId = caller?.isAuthenticated ? caller.userName : claimedAgentId;
 		const existingTask = requestContext.task;
 
-		const taskId = existingTask?.id || randomUUID();
+		// The SDK's id: its event bus and tasks/cancel are keyed by it.
+		const taskId = requestContext.taskId;
 
 		if (!existingTask) {
 			const initialTask: Task = {
@@ -118,25 +144,22 @@ export class A2AService implements AgentExecutor {
 			return;
 		}
 
-		const stream = this.queryService.handleQuery(
-			{ userId: agentId, type, threadId },
-			{ query: message },
-			true,
-		);
+		const controller = new AbortController();
+		const { signal } = controller;
+		this.running.set(taskId, { controller, eventBus, threadId });
 
 		try {
+			const stream = this.queryService.handleQuery(
+				{ userId: agentId, type, threadId },
+				{ query: message },
+				true,
+				signal,
+			);
 			let finalResponseText = "";
 			for await (const event of stream) {
-				if (this.canceledTasks.has(taskId)) {
-					loggers.server.info(`Task ${taskId} was canceled.`);
-					const canceledUpdate = this.createTaskStatusUpdateEvent(
-						taskId,
-						threadId,
-						"canceled",
-					);
-					eventBus.publish(canceledUpdate);
-					return;
-				}
+				// abortTask already published `canceled`; leaving the loop closes
+				// the query stream, which saves any partial answer as interrupted.
+				if (signal.aborted) break;
 
 				if (event.event === "text_chunk") {
 					finalResponseText += event.data.delta;
@@ -151,6 +174,7 @@ export class A2AService implements AgentExecutor {
 				}
 			}
 
+			if (signal.aborted) return;
 			const finalUpdate = this.createTaskStatusUpdateEvent(
 				taskId,
 				threadId,
@@ -160,6 +184,7 @@ export class A2AService implements AgentExecutor {
 			eventBus.publish(finalUpdate);
 			loggers.server.info(`Task ${taskId} completed successfully.`);
 		} catch (error: any) {
+			if (signal.aborted) return;
 			loggers.server.error(`Error processing task ${taskId}:`, error);
 			const errorUpdate = this.createTaskStatusUpdateEvent(
 				taskId,
@@ -168,6 +193,8 @@ export class A2AService implements AgentExecutor {
 				`Agent error: ${error.message}`,
 			);
 			eventBus.publish(errorUpdate);
+		} finally {
+			this.running.delete(taskId);
 		}
 	}
 }

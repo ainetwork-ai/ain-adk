@@ -44,14 +44,26 @@ class AINRequestHandler extends DefaultRequestHandler {
 	}
 }
 
+/** The task an A2A stream event belongs to. */
+const taskIdOf = (event: JSONRPCSuccessResponse): string | undefined => {
+	const result = event.result as {
+		kind?: string;
+		id?: string;
+		taskId?: string;
+	};
+	return result?.kind === "task" ? result.id : result?.taskId;
+};
+
 export class A2AController {
 	private jsonRpcTransportHandler: JsonRpcTransportHandler;
+	private a2aService: A2AService;
 
 	constructor(
 		a2aService: A2AService,
 		taskStore: TaskStore,
 		cardGenerator: () => AgentCard,
 	) {
+		this.a2aService = a2aService;
 		// The controller is responsible for setting up the SDK components.
 		const requestHandler = new AINRequestHandler(
 			cardGenerator,
@@ -110,8 +122,28 @@ export class A2AController {
 		res.setHeader("Connection", "keep-alive");
 		res.flushHeaders();
 
+		// The caller closing a message/stream before it ended (its user
+		// stopped) cancels the task it started. Closing a resubscription only
+		// stops watching.
+		const cancelsOnClose = req.body?.method === "message/stream";
+		let taskId: string | undefined;
+		let closed = false;
+		res.on("close", () => {
+			if (res.writableFinished) return; // our own res.end()
+			closed = true;
+			if (cancelsOnClose && taskId) this.a2aService.abortTask(taskId);
+		});
+
 		try {
 			for await (const event of stream) {
+				taskId ??= taskIdOf(event);
+				if (closed) {
+					if (!cancelsOnClose) break;
+					// Keep reading: the `canceled` status still has to reach the
+					// task store, and it ends this stream right after.
+					if (taskId) this.a2aService.abortTask(taskId);
+					continue;
+				}
 				res.write(`id: ${Date.now()}\n`);
 				res.write(`data: ${JSON.stringify(event)}\n\n`);
 			}
