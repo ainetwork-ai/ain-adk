@@ -105,6 +105,13 @@ const taskIdOf = (event: JSONRPCSuccessResponse): string | undefined => {
 };
 
 export class A2AController {
+	/**
+	 * A comment line is written this often while a stream is open, so idle
+	 * proxies keep the connection. The SDK client's SSE parser skips lines
+	 * that are not `event:`/`data:` or blank.
+	 */
+	static KEEPALIVE_MS = 15_000;
+
 	private jsonRpcTransportHandler: JsonRpcTransportHandler;
 	private a2aService: A2AService;
 
@@ -178,7 +185,11 @@ export class A2AController {
 		const cancelsOnClose = req.body?.method === "message/stream";
 		let taskId: string | undefined;
 		let closed = false;
+		const keepalive = setInterval(() => {
+			if (!res.writableEnded) res.write(": keepalive\n\n");
+		}, A2AController.KEEPALIVE_MS);
 		res.on("close", () => {
+			clearInterval(keepalive);
 			if (res.writableFinished) return; // our own res.end()
 			closed = true;
 			if (cancelsOnClose && taskId) this.a2aService.abortTask(taskId);
@@ -215,6 +226,7 @@ export class A2AController {
 			res.write("event: error\n");
 			res.write(`data: ${JSON.stringify(errorResponse)}\n\n`);
 		} finally {
+			clearInterval(keepalive);
 			if (!res.writableEnded) {
 				res.end();
 			}

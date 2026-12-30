@@ -4,6 +4,7 @@
  */
 import { createServer, request as httpRequest, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { A2AController } from "@/controllers/a2a.controller";
 import { container } from "@/container";
 import { AINAgent } from "@/index";
 import type { AuthModule, MemoryModule, ModelModule } from "@/modules";
@@ -346,5 +347,31 @@ describe("A2A task cancellation", () => {
 		expect(r.error?.code).toBe(-32602);
 		expect(r.error?.message).not.toMatch(/Cannot|undefined/);
 		expect(signals).toHaveLength(0);
+	});
+
+	it("sends a keep-alive comment while a stream waits, and stops at its end", async () => {
+		const original = A2AController.KEEPALIVE_MS;
+		A2AController.KEEPALIVE_MS = 10;
+		try {
+			const payload = body("message/stream", message("q"));
+			const req = send(KEY_B, payload);
+			let raw = "";
+			const ended = new Promise<void>((resolve) => {
+				req.on("response", (res) => {
+					res.on("data", (c) => {
+						raw += c;
+					});
+					res.on("end", resolve);
+				});
+			});
+			req.end(payload);
+			await until(() => raw.split(": keepalive\n\n").length > 3);
+			const [taskId] = [...running().keys()];
+			await rpc(KEY_B, "tasks/cancel", { id: taskId });
+			await ended;
+			expect(raw).toContain('"state":"canceled"');
+		} finally {
+			A2AController.KEEPALIVE_MS = original;
+		}
 	});
 });

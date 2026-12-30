@@ -5,6 +5,7 @@
  */
 import { createServer, request as httpRequest, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { A2AController } from "@/controllers/a2a.controller";
 import { container } from "@/container";
 import { AINAgent } from "@/index";
 import {
@@ -35,7 +36,7 @@ describe("A2A caller stop end to end", () => {
 	let server: Server;
 	let baseUrl: string;
 	let signals: AbortSignal[];
-	let mode: "hang" | "finish";
+	let mode: "hang" | "finish" | "slow";
 
 	beforeAll(async () => {
 		server = createServer();
@@ -72,6 +73,7 @@ describe("A2A caller stop end to end", () => {
 						);
 						return;
 					}
+					if (mode === "slow") await new Promise((r) => setTimeout(r, 60));
 					yield { event: "text_chunk", data: { delta: "answer" } };
 				})();
 			},
@@ -181,5 +183,27 @@ describe("A2A caller stop end to end", () => {
 		await new Promise((res) => setTimeout(res, 20));
 		expect(signals).toHaveLength(1);
 		expect(signals[0].aborted).toBe(false);
+	});
+
+	it("the SDK client reads through keep-alive comments", async () => {
+		const original = A2AController.KEEPALIVE_MS;
+		A2AController.KEEPALIVE_MS = 5;
+		try {
+			mode = "slow";
+			const gen = await start();
+			const events: StreamEvent[] = [];
+			let r = await gen.next();
+			while (!r.done) {
+				events.push(r.value);
+				r = await gen.next();
+			}
+			expect(events.map((e) => e.event)).toEqual([
+				"thinking_process",
+				"text_chunk",
+			]);
+			expect(r.value).toContain("answer");
+		} finally {
+			A2AController.KEEPALIVE_MS = original;
+		}
 	});
 });
