@@ -18,8 +18,17 @@ const app = () => {
 	a.get("/missing", () => {
 		throw new AinHttpError(StatusCodes.NOT_FOUND, "Thread not found");
 	});
-	a.get("/upstream", () => {
-		throw new AinHttpError(StatusCodes.SERVICE_UNAVAILABLE, "pool db.internal down");
+	a.get("/unready", () => {
+		throw new AinHttpError(StatusCodes.SERVICE_UNAVAILABLE, "Memory module is not initialized");
+	});
+	a.get("/foreign403", () => {
+		throw Object.assign(new Error("token for db.internal rejected"), { status: 403 });
+	});
+	a.get("/foreign5xx", () => {
+		throw Object.assign(new Error("pool db.internal down"), { status: 502 });
+	});
+	a.get("/param/:id", (_req, res) => {
+		res.json({});
 	});
 	a.use(errorMiddleware);
 	return a;
@@ -75,11 +84,31 @@ describe("errorMiddleware", () => {
 		expect(logged()).toContain("password=hunter2");
 	});
 
-	it("hides the message of any 5xx, intentional or not", async () => {
-		const r = await request(app()).get("/upstream");
+	it("keeps the message of an AinHttpError of any status", async () => {
+		const r = await request(app()).get("/unready");
 		expect(r.status).toBe(503);
+		expect(r.body).toEqual({ message: "Memory module is not initialized" });
+	});
+
+	it("hides a foreign 5xx error's message", async () => {
+		const r = await request(app()).get("/foreign5xx");
+		expect(r.status).toBe(502);
 		expect(r.body).toEqual({ message: "Internal server error" });
 		expect(logged()).toContain("pool db.internal down");
+	});
+
+	it("answers a foreign 4xx error with the status's generic text", async () => {
+		const r = await request(app()).get("/foreign403");
+		expect(r.status).toBe(403);
+		expect(r.body).toEqual({ message: "Forbidden" });
+		expect(r.text).not.toContain("db.internal");
+	});
+
+	it("answers an undecodable URL parameter with a fixed 400 text", async () => {
+		const r = await request(app()).get("/param/%E0%A4%A");
+		expect(r.status).toBe(400);
+		expect(r.body).toEqual({ message: "Malformed URL" });
+		expect(r.text).not.toContain("%E0");
 	});
 
 	it("keeps the message of an intentional 4xx", async () => {

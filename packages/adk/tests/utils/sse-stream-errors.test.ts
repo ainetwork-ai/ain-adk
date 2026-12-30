@@ -55,4 +55,21 @@ describe("streamEventsToSSE error events", () => {
 		).get("/s");
 		expect(errorEvent(r.text)).toEqual({ message: "No permission", status: 403 });
 	});
+
+	it("keeps an AinHttpError 5xx message", async () => {
+		const r = await request(
+			appThrowing(new AinHttpError(StatusCodes.SERVICE_UNAVAILABLE, "Document memory is not initialized")),
+		).get("/s");
+		expect(errorEvent(r.text)).toEqual({
+			message: "Document memory is not initialized",
+			status: 503,
+		});
+	});
+
+	it("hides a foreign 4xx error's message behind the status's generic text", async () => {
+		const r = await request(
+			appThrowing(Object.assign(new Error("quota for key sk-9 exceeded"), { status: 429 })),
+		).get("/s");
+		expect(errorEvent(r.text)).toEqual({ message: "Too Many Requests", status: 429 });
+	});
 });

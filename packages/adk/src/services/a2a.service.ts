@@ -5,6 +5,7 @@ import type {
 	ExecutionEventBus,
 	RequestContext,
 } from "@a2a-js/sdk/server";
+import { publicErrorMessage } from "@/middlewares/error.middleware.js";
 import type { ThreadType } from "@/types/memory.js";
 import { loggers } from "@/utils/logger.js";
 import type { QueryService } from "./query.service.js";
@@ -201,8 +202,9 @@ export class A2AService implements AgentExecutor {
 				taskId,
 				threadId,
 				"failed",
-				// The detail is logged above; the caller gets no internals.
-				"Agent error: the request could not be processed.",
+				// The detail is logged above; the caller sees only what the
+				// shared rule allows (an AinHttpError's message, else a fixed text).
+				`Agent error: ${publicErrorMessage(error)}`,
 			);
 			eventBus.publish(errorUpdate);
 		} finally {

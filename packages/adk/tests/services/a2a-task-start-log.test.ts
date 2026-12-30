@@ -1,4 +1,5 @@
 import { A2AService } from "@/services/a2a.service";
+import { AinHttpError } from "@/types/agent";
 import type { QueryService } from "@/services/query.service";
 import { loggers } from "@/utils/logger";
 
@@ -98,6 +99,30 @@ describe("A2AService abort", () => {
 		);
 		expect(states.at(-1)).toBe("canceled");
 		expect(states).not.toContain("completed");
+		jest.restoreAllMocks();
+	});
+});
+
+describe("A2AService failure text", () => {
+	it("shows an AinHttpError's message", async () => {
+		jest.spyOn(loggers.server, "info").mockReturnValue(loggers.server);
+		jest.spyOn(loggers.server, "error").mockReturnValue(loggers.server);
+		const queryService = {
+			handleQuery: () =>
+				// biome-ignore lint/correctness/useYield: fails before any event
+				(async function* () {
+					throw new AinHttpError(403, "No permission for this thread");
+				})(),
+		} as unknown as QueryService;
+		const published: unknown[] = [];
+		await new A2AService(queryService).execute(
+			{ ...makeRequestContext(), taskId: "t3" },
+			// biome-ignore lint/suspicious/noExplicitAny: minimal event bus stub
+			{ publish: (e: unknown) => published.push(e) } as any,
+		);
+		expect(JSON.stringify(published.at(-1))).toContain(
+			"Agent error: No permission for this thread",
+		);
 		jest.restoreAllMocks();
 	});
 });

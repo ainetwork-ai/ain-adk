@@ -1,5 +1,5 @@
 import type { Request, Response } from "express";
-import { clientErrorMessage } from "@/middlewares/error.middleware";
+import { publicErrorMessage } from "@/middlewares/error.middleware";
 import type { StreamEvent } from "@/types/stream";
 import { loggers } from "./logger";
 
@@ -105,8 +105,7 @@ export async function streamEventsToSSE(
 			error: errMsg,
 			...options.logContext,
 		});
-		// Only an intentional 4xx shows its own message to the client.
-		const message = clientErrorMessage(status ?? 500, errMsg);
+		const message = publicErrorMessage(error);
 		write(`event: error\ndata: ${JSON.stringify({ message, status })}\n\n`);
 	} finally {
 		clearInterval(keepaliveInterval);
