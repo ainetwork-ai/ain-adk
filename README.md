@@ -58,6 +58,7 @@ pnpm build            # Build every package with tsup; the SDK is built before t
 pnpm test             # SDK tests, then provider tests (Jest)
 pnpm test:adk         # SDK tests only
 pnpm test:providers   # Build the SDK, then provider tests only
+pnpm typecheck        # Build the SDK, then `tsc --noEmit` in every package
 pnpm lint             # Biome check of packages/adk/src
 pnpm lint:write       # Check and auto-fix
 pnpm clean            # Remove build output

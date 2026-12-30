@@ -59,7 +59,7 @@ export class InMemoryDocument implements IDocumentMemory {
 		const { slotId: _slotId, ...fields } = patch;
 		const slots = (existing.slots ?? []).map((slot) => {
 			if (slot.slotId !== slotId) return slot;
-			const next: Record<string, unknown> = { ...slot };
+			const next: DocumentSlot & Record<string, unknown> = { ...slot };
 			for (const [key, value] of Object.entries(fields)) {
 				if (value === undefined) {
 					delete next[key];
@@ -67,7 +67,7 @@ export class InMemoryDocument implements IDocumentMemory {
 					next[key] = value;
 				}
 			}
-			return next as DocumentSlot;
+			return next;
 		});
 
 		this.documents.set(documentId, {
