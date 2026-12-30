@@ -406,7 +406,7 @@ loggers.model.error('Model API error');
 - `POST /api/document/update/:id` - Update document (`title`/`content`/`slots`/`labels`; marks `editedManually`)
 - `POST /api/document/delete/:id` - Delete document
 
-### A2A Server Endpoints (when `manifest.url` is configured; `/a2a` also needs the `a2a` option)
+### A2A Server Endpoints (when `manifest.url` is configured; `/a2a` also needs an `A2AModule` that opens it)
 - `GET /.well-known/agent.json` - Agent discovery endpoint (A2A ~v0.2.0)
 - `GET /.well-known/agent-card.json` - Agent discovery endpoint (A2A v0.3.0~)
   - Returns `AgentCard` with capabilities and supported modes
@@ -414,7 +414,7 @@ loggers.model.error('Model API error');
   - Uses the `@a2a-js/sdk` JSON-RPC transport
   - Supports JSON-RPC responses and SDK-managed SSE streaming responses
   - A2A `contextId` is treated as the AIN-ADK thread ID
-  - **Security:** `/a2a` is never behind the auth (or authz) middleware. It is mounted only when the `a2a` option is set (see "Receiving A2A requests"). With `{ auth: "wallet" }` the calling agent is authenticated by a signed token and owns the threads and tasks it uses (the thread id is still the request's `contextId`, scoped to that owner). With `{ auth: "none" }` the user id is taken from the message's `metadata.agentId` as sent, so a caller can continue any thread of any user id it names: expose it only to trusted peer agents on a private network, behind an authenticating gateway, or equivalent.
+  - **Security:** `/a2a` is never behind the auth (or authz) middleware. It is mounted only when the `A2AModule`'s `auth` option opens it (see "Configuring A2A"). With `{ auth: "wallet" }` the calling agent is authenticated by a signed token and owns the threads and tasks it uses (the thread id is still the request's `contextId`, scoped to that owner). With `{ auth: "none" }` the user id is taken from the message's `metadata.agentId` as sent, so a caller can continue any thread of any user id it names: expose it only to trusted peer agents on a private network, behind an authenticating gateway, or equivalent.
 
 ## Build System
 
