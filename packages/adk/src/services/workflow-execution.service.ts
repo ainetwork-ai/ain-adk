@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { StatusCodes } from "http-status-codes";
 import type { A2AModule, MemoryModule, ModelModule } from "@/modules";
+import { AinHttpError } from "@/types/agent.js";
 import {
 	type Document,
 	DocumentFormat,
@@ -104,7 +106,10 @@ export class WorkflowExecutionService {
 	): AsyncGenerator<StreamEvent> {
 		const workflow = await this.userWorkflowService.getWorkflow(workflowId);
 		if (!workflow) {
-			throw new Error(`User workflow not found: ${workflowId}`);
+			throw new AinHttpError(
+				StatusCodes.NOT_FOUND,
+				`User workflow not found: ${workflowId}`,
+			);
 		}
 
 		const { query, displayQuery, definition } =
@@ -114,7 +119,8 @@ export class WorkflowExecutionService {
 			);
 
 		if (!definition) {
-			throw new Error(
+			throw new AinHttpError(
+				StatusCodes.UNPROCESSABLE_ENTITY,
 				`Workflow ${workflowId} has no valid structured definition; legacy content execution is no longer supported`,
 			);
 		}
@@ -246,7 +252,10 @@ export class WorkflowExecutionService {
 	): AsyncGenerator<StreamEvent> {
 		const workflow = await this.getFillableWorkflow(workflowId);
 		if (!workflow) {
-			throw new Error(`User workflow or template not found: ${workflowId}`);
+			throw new AinHttpError(
+				StatusCodes.NOT_FOUND,
+				`User workflow or template not found: ${workflowId}`,
+			);
 		}
 
 		const variables = this.workflowVariableResolver.normalizeVariables(
@@ -271,7 +280,8 @@ export class WorkflowExecutionService {
 			extractedVariables,
 		);
 		if (!definition) {
-			throw new Error(
+			throw new AinHttpError(
+				StatusCodes.UNPROCESSABLE_ENTITY,
 				`Workflow ${workflowId} has no valid structured definition; cannot fulfill intent`,
 			);
 		}
@@ -394,6 +404,7 @@ export class WorkflowExecutionService {
 					task,
 					thread,
 					taskResults,
+					signal,
 				);
 				let result = await stream.next();
 				while (!result.done) {
@@ -434,9 +445,12 @@ export class WorkflowExecutionService {
 			}
 
 			if (firstFailedTaskId) {
-				const failed = taskResults[firstFailedTaskId];
-				throw new Error(
-					`Workflow task failed: ${firstFailedTaskId} - ${failed?.error ?? "unknown error"}`,
+				// The task's error text can carry anything its agent or model
+				// returned, so only the task id (from the definition) is shown;
+				// the error itself was logged when the task failed.
+				throw new AinHttpError(
+					StatusCodes.INTERNAL_SERVER_ERROR,
+					`Workflow task failed: ${firstFailedTaskId}`,
 				);
 			}
 
@@ -529,16 +543,23 @@ export class WorkflowExecutionService {
 	): AsyncGenerator<StreamEvent> {
 		const documentMemory = this.memoryModule.getDocumentMemory();
 		if (!documentMemory) {
-			throw new Error("Document memory is not initialized");
+			throw new AinHttpError(
+				StatusCodes.SERVICE_UNAVAILABLE,
+				"Document memory is not initialized",
+			);
 		}
 		const document = await documentMemory.getDocument(documentId);
 		if (!document) {
-			throw new Error(`Document not found: ${documentId}`);
+			throw new AinHttpError(
+				StatusCodes.NOT_FOUND,
+				`Document not found: ${documentId}`,
+			);
 		}
 
 		const workflow = await this.getFillableWorkflow(options.workflowId);
 		if (!workflow) {
-			throw new Error(
+			throw new AinHttpError(
+				StatusCodes.NOT_FOUND,
 				`User workflow or template not found: ${options.workflowId}`,
 			);
 		}
@@ -560,7 +581,8 @@ export class WorkflowExecutionService {
 			},
 		);
 		if (!definition) {
-			throw new Error(
+			throw new AinHttpError(
+				StatusCodes.UNPROCESSABLE_ENTITY,
 				`Workflow ${options.workflowId} has no valid structured definition; cannot generate advice`,
 			);
 		}
@@ -667,7 +689,10 @@ export class WorkflowExecutionService {
 			.getWorkflowTemplateMemory()
 			.getTemplate(templateId);
 		if (!template) {
-			throw new Error(`Workflow template not found: ${templateId}`);
+			throw new AinHttpError(
+				StatusCodes.NOT_FOUND,
+				`Workflow template not found: ${templateId}`,
+			);
 		}
 
 		const { definition } = this.workflowVariableResolver.resolveForDocumentFill(
@@ -675,7 +700,8 @@ export class WorkflowExecutionService {
 			options.executionVariables ?? {},
 		);
 		if (!definition) {
-			throw new Error(
+			throw new AinHttpError(
+				StatusCodes.UNPROCESSABLE_ENTITY,
 				`Workflow template ${templateId} has no valid structured definition; cannot run`,
 			);
 		}
@@ -770,17 +796,26 @@ export class WorkflowExecutionService {
 	): AsyncGenerator<StreamEvent> {
 		const documentMemory = this.memoryModule.getDocumentMemory();
 		if (!documentMemory) {
-			throw new Error("Document memory is not initialized");
+			throw new AinHttpError(
+				StatusCodes.SERVICE_UNAVAILABLE,
+				"Document memory is not initialized",
+			);
 		}
 
 		const document = await documentMemory.getDocument(documentId);
 		if (!document) {
-			throw new Error(`Document not found: ${documentId}`);
+			throw new AinHttpError(
+				StatusCodes.NOT_FOUND,
+				`Document not found: ${documentId}`,
+			);
 		}
 
 		const slot = document.slots?.find((s) => s.slotId === slotId);
 		if (!slot) {
-			throw new Error(`Document slot not found: ${documentId}/${slotId}`);
+			throw new AinHttpError(
+				StatusCodes.NOT_FOUND,
+				`Document slot not found: ${documentId}/${slotId}`,
+			);
 		}
 
 		// Resolve which workflow fills this slot (explicit override > binding).
@@ -788,7 +823,8 @@ export class WorkflowExecutionService {
 			options?.workflowId ??
 			(slot.binding?.type === "WORKFLOW" ? slot.binding.workflowId : undefined);
 		if (!workflowId) {
-			throw new Error(
+			throw new AinHttpError(
+				StatusCodes.BAD_REQUEST,
 				`No workflow bound to slot ${documentId}/${slotId}; provide workflowId`,
 			);
 		}
@@ -806,7 +842,10 @@ export class WorkflowExecutionService {
 		// A slot may bind to either a user workflow or a workflow template.
 		const workflow = await this.getFillableWorkflow(workflowId);
 		if (!workflow) {
-			throw new Error(`User workflow or template not found: ${workflowId}`);
+			throw new AinHttpError(
+				StatusCodes.NOT_FOUND,
+				`User workflow or template not found: ${workflowId}`,
+			);
 		}
 
 		const { definition } = this.workflowVariableResolver.resolveForDocumentFill(
@@ -814,7 +853,8 @@ export class WorkflowExecutionService {
 			executionVariables,
 		);
 		if (!definition) {
-			throw new Error(
+			throw new AinHttpError(
+				StatusCodes.UNPROCESSABLE_ENTITY,
 				`Workflow ${workflowId} has no structured definition; cannot fill slot`,
 			);
 		}

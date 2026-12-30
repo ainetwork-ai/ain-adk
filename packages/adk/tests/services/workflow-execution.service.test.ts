@@ -3,6 +3,7 @@ import { WorkflowExecutionService } from "@/services/workflow-execution.service"
 import type { ToolCallingService } from "@/services/tool-calling.service";
 import type { UserWorkflowService } from "@/services/user-workflow.service";
 import { WorkflowVariableResolver } from "@/services/workflow-variable-resolver.service";
+import { AinHttpError, isAinHttpError } from "@/types/agent";
 import { type Document, DocumentFormat } from "@/types/document";
 import {
 	ThreadType,
@@ -987,5 +988,122 @@ describe("runTemplateStream", () => {
 				}
 			})(),
 		).rejects.toThrow(/Workflow template not found: nope/);
+	});
+});
+
+describe("WorkflowExecutionService client errors", () => {
+	const make = (opts: {
+		workflow?: unknown;
+		definition?: WorkflowDefinition;
+		document?: unknown;
+		documentMemory?: boolean;
+	}) => {
+		const userWorkflowService = {
+			getWorkflow: jest.fn(async () => opts.workflow),
+		} as unknown as UserWorkflowService;
+		const resolver = {
+			resolveForExecution: jest.fn(() => ({
+				query: "q",
+				displayQuery: "q",
+				definition: opts.definition,
+			})),
+			resolveForDocumentFill: jest.fn(() => ({
+				query: "q",
+				displayQuery: "q",
+				definition: opts.definition,
+			})),
+		} as unknown as WorkflowVariableResolver;
+		const memoryModule = {
+			getThreadMemory: () => ({
+				createThread: jest.fn(async () => ({
+					type: ThreadType.WORKFLOW,
+					userId: "u1",
+					threadId: "thread-1",
+					title: "t",
+					workflowId: "w1",
+				})),
+				addMessagesToThread: jest.fn(async () => undefined),
+			}),
+			getDocumentMemory: () =>
+				opts.documentMemory === false
+					? undefined
+					: { getDocument: jest.fn(async () => opts.document) },
+			getWorkflowTemplateMemory: () => ({ getTemplate: jest.fn(async () => undefined) }),
+		} as unknown as MemoryModule;
+		return new WorkflowExecutionService(
+			userWorkflowService,
+			resolver,
+			{} as ModelModule,
+			memoryModule,
+			{} as ToolCallingService,
+		);
+	};
+
+	const failure = async (stream: AsyncGenerator<unknown>) => {
+		try {
+			for await (const _ of stream) {
+				// drain
+			}
+		} catch (error) {
+			return error as AinHttpError;
+		}
+		throw new Error("expected a failure");
+	};
+
+	const workflow = { workflowId: "w1", userId: "u1", title: "t", content: "c", active: true };
+
+	it("answers a missing workflow with 404", async () => {
+		const error = await failure(make({}).executeWorkflowStream("w1"));
+		expect(isAinHttpError(error)).toBe(true);
+		expect(error.status).toBe(404);
+	});
+
+	it("answers a workflow without a structured definition with 422", async () => {
+		const error = await failure(make({ workflow }).executeWorkflowStream("w1"));
+		expect(isAinHttpError(error)).toBe(true);
+		expect(error.status).toBe(422);
+	});
+
+	it("answers a missing document, missing slot and unbound slot with 404/404/400", async () => {
+		const missingDoc = await failure(make({}).fillDocumentSlotStream("d1", "s1"));
+		expect([isAinHttpError(missingDoc), missingDoc.status]).toEqual([true, 404]);
+		const doc = { documentId: "d1", slots: [{ slotId: "s1" }] };
+		const missingSlot = await failure(
+			make({ document: doc }).fillDocumentSlotStream("d1", "nope"),
+		);
+		expect([isAinHttpError(missingSlot), missingSlot.status]).toEqual([true, 404]);
+		const unbound = await failure(make({ document: doc }).fillDocumentSlotStream("d1", "s1"));
+		expect([isAinHttpError(unbound), unbound.status]).toEqual([true, 400]);
+		expect(unbound.message).toContain("provide workflowId");
+	});
+
+	it("answers missing document memory with 503", async () => {
+		const error = await failure(
+			make({ documentMemory: false }).fillDocumentSlotStream("d1", "s1"),
+		);
+		expect([isAinHttpError(error), error.status]).toEqual([true, 503]);
+	});
+
+	it("reports a failed task by id without the task's internal error text", async () => {
+		jest.spyOn(loggers.agent, "error").mockReturnValue(loggers.agent);
+		const service = make({ workflow, definition: minimalDefinition });
+		(service as any).workflowTaskRunner = {
+			// biome-ignore lint/correctness/useYield: returns a failed result
+			executeTask: async function* () {
+				return {
+					taskId: "t1",
+					title: "분석",
+					status: "failed",
+					content: "",
+					error: "connect ECONNREFUSED db.internal:27017",
+					startedAt: 1,
+					completedAt: 2,
+				} satisfies WorkflowTaskResult;
+			},
+		};
+		const error = await failure(service.executeWorkflowStream("w1"));
+		expect(isAinHttpError(error)).toBe(true);
+		expect(error.message).toBe("Workflow task failed: t1");
+		jest.restoreAllMocks();
 	});
 });

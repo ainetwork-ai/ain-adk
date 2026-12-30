@@ -49,11 +49,27 @@ export type AinAgentManifest = {
 	url?: string;
 };
 
+const AIN_HTTP_ERROR = Symbol.for("@ainetwork/adk.AinHttpError");
+
+/**
+ * An error thrown on purpose for the client: its message is shown to the
+ * caller at any status, so it must not carry internal detail.
+ */
 export class AinHttpError extends Error {
 	public status?: StatusCodes;
+	readonly [AIN_HTTP_ERROR] = true;
 
 	constructor(status: StatusCodes, message: string) {
 		super(message);
 		this.status = status;
 	}
 }
+
+/**
+ * `instanceof AinHttpError` that also holds when the error comes from the
+ * package's other build (ESM vs CommonJS) loaded in the same process.
+ */
+export const isAinHttpError = (error: unknown): error is AinHttpError =>
+	typeof error === "object" &&
+	error !== null &&
+	(error as Record<symbol, unknown>)[AIN_HTTP_ERROR] === true;

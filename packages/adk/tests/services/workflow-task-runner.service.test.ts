@@ -204,4 +204,28 @@ describe("WorkflowTaskRunner", () => {
 		expect(result.status).toBe("completed");
 		expect(result.content).toBe("delegated raw answer");
 	});
+
+	it("passes the run's signal to a delegated A2A task", async () => {
+		const sendTask = jest.fn(() => createEventStream([], "done"));
+		const runner = new WorkflowTaskRunner(
+			{} as ModelModule,
+			{} as ToolCallingService,
+			{ hasConnector: () => true, sendTask } as unknown as A2AModule,
+		);
+		const signal = new AbortController().signal;
+		await collectGenerator(
+			runner.executeTask(
+				{
+					taskId: "task-3",
+					title: "Delegate",
+					prompt: "p",
+					agent: { protocol: "A2A", connectorName: "delegate" },
+				},
+				thread,
+				taskResults,
+				signal,
+			),
+		);
+		expect((sendTask.mock.calls[0] as unknown[])[0]).toMatchObject({ signal });
+	});
 });

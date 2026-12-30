@@ -485,6 +485,7 @@ describe("POST /query/stream end to end", () => {
 			A2A_TOOL,
 			"지난주 객실 점유율을 알려줘",
 			threadIdOf(events),
+			expect.any(AbortSignal),
 		);
 		expect(answer(events)).toBe("지난주 점유율은 80%입니다.");
 		// The sub-agent's answer is a tool result: not stored on the thread.

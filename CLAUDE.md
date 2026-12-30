@@ -133,7 +133,7 @@ The rest of this file describes the SDK (`packages/adk`).
    - Available loggers: `agent`, `intent`, `intentStream`, `mcp`, `a2a`, `model`, `server`, `fol`, `http`
 6. **Error Handling**:
    - Global error middleware for uncaught errors
-   - Custom `AinHttpError` for HTTP-specific errors
+   - Custom `AinHttpError` for HTTP-specific errors: the only error whose own message a client sees (`publicErrorMessage` in `packages/adk/src/middlewares/error.middleware.ts`, also used for SSE `error` events and failed A2A task statuses); others get a fixed text by status. Throw it only with text meant for the caller
    - Graceful error propagation in streaming contexts
 7. **Type Safety**:
    - Extensive use of TypeScript interfaces and strict mode

@@ -1,5 +1,6 @@
 import { DocumentAdviceService } from "@/services/document-advice.service";
 import type { MemoryModule, ModelModule } from "@/modules";
+import { isAinHttpError } from "@/types/agent";
 
 async function collect(gen: AsyncGenerator<unknown>): Promise<unknown[]> {
 	const out: unknown[] = [];
@@ -88,5 +89,24 @@ describe("DocumentAdviceService", () => {
 		expect(model.generateMessages).toHaveBeenCalledWith(
 			expect.objectContaining({ systemPrompt: "커스텀 프롬프트" }),
 		);
+	});
+
+	it("answers a missing document with 404 and missing memory with 503", async () => {
+		const { modelModule } = makeModules();
+		const none = {
+			getDocumentMemory: () => ({ getDocument: jest.fn(async () => undefined) }),
+		} as unknown as MemoryModule;
+		const missing = await new DocumentAdviceService(modelModule, none)
+			.generateAdviceStream("nope")
+			.next()
+			.catch((e) => e);
+		expect([isAinHttpError(missing), missing.status]).toEqual([true, 404]);
+		const noMemory = await new DocumentAdviceService(modelModule, {
+			getDocumentMemory: () => undefined,
+		} as unknown as MemoryModule)
+			.generateAdviceStream("d")
+			.next()
+			.catch((e) => e);
+		expect([isAinHttpError(noMemory), noMemory.status]).toEqual([true, 503]);
 	});
 });

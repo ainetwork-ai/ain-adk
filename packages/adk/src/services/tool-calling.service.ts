@@ -255,14 +255,14 @@ export class ToolCallingService {
 					}
 					a2aLanes.set(key, [job]);
 				} else {
-					units.push(this.runJobs([job], results, params.thread));
+					units.push(this.runJobs([job], results, params.thread, signal));
 				}
 				yield announcement;
 				executed += 1;
 			}
 
 			for (const lane of a2aLanes.values()) {
-				units.push(this.runJobs(lane, results, params.thread));
+				units.push(this.runJobs(lane, results, params.thread, signal));
 			}
 			yield* mergeGenerators(units);
 
@@ -304,6 +304,7 @@ export class ToolCallingService {
 		jobs: ToolJob[],
 		results: ToolResult[],
 		thread: ThreadObject,
+		signal?: AbortSignal,
 	): AsyncGenerator<StreamEvent, void> {
 		for (const job of jobs) {
 			// An earlier job in this lane may have used up the agent's failures.
@@ -314,7 +315,7 @@ export class ToolCallingService {
 			}
 			if (job.start) yield job.start();
 			try {
-				const content = yield* this.executeTool({ ...job, thread });
+				const content = yield* this.executeTool({ ...job, thread, signal });
 				loggers.intent.debug("Tool Result", { toolResult: content });
 				results[job.position] = { content };
 			} catch (error) {
@@ -338,8 +339,11 @@ export class ToolCallingService {
 		protocolArgs: Record<string, unknown>;
 		request: string;
 		thread: ThreadObject;
+		/** Aborting it stops an A2A call at once, even between its events. */
+		signal?: AbortSignal;
 	}): AsyncGenerator<StreamEvent, string, unknown> {
-		const { selectedTool, toolName, protocolArgs, request, thread } = params;
+		const { selectedTool, toolName, protocolArgs, request, thread, signal } =
+			params;
 
 		if (
 			this.mcpModule &&
@@ -361,6 +365,7 @@ export class ToolCallingService {
 				selectedTool,
 				request,
 				thread.threadId,
+				signal,
 			);
 			try {
 				let result = await a2aStream.next();

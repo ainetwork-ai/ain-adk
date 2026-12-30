@@ -18,30 +18,17 @@ export class AuthMiddleware {
 				return next();
 			}
 
-			try {
-				const authRes: AuthResponse = await this.auth.authenticate(req, res);
-				if (authRes.isAuthenticated) {
-					res.locals.userId = authRes.userId;
-					res.locals.email = authRes.email;
-					updateRequestContext({ userId: authRes.userId });
-					next();
-				} else {
-					const error: AinHttpError = new AinHttpError(
-						StatusCodes.UNAUTHORIZED,
-						"Unauthorized",
-					);
-					throw error;
-				}
-			} catch (e: any) {
-				if (!e.status) {
-					const error: AinHttpError = new AinHttpError(
-						StatusCodes.INTERNAL_SERVER_ERROR,
-						`Authentication error: ${JSON.stringify(e)}`,
-					);
-					throw error;
-				}
-				throw e;
+			// A throw (here or in the auth module) rejects this async handler;
+			// Express passes it to the error middleware, which logs it and shows
+			// the client only what the shared rule allows.
+			const authRes: AuthResponse = await this.auth.authenticate(req, res);
+			if (!authRes.isAuthenticated) {
+				throw new AinHttpError(StatusCodes.UNAUTHORIZED, "Unauthorized");
 			}
+			res.locals.userId = authRes.userId;
+			res.locals.email = authRes.email;
+			updateRequestContext({ userId: authRes.userId });
+			next();
 		};
 	}
 }

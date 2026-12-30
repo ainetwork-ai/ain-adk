@@ -1,4 +1,5 @@
 import type { Request, Response } from "express";
+import { publicErrorMessage } from "@/middlewares/error.middleware";
 import type { StreamEvent } from "@/types/stream";
 import { loggers } from "./logger";
 
@@ -104,9 +105,8 @@ export async function streamEventsToSSE(
 			error: errMsg,
 			...options.logContext,
 		});
-		write(
-			`event: error\ndata: ${JSON.stringify({ message: errMsg, status })}\n\n`,
-		);
+		const message = publicErrorMessage(error);
+		write(`event: error\ndata: ${JSON.stringify({ message, status })}\n\n`);
 	} finally {
 		clearInterval(keepaliveInterval);
 		if (!res.writableEnded) res.end();
