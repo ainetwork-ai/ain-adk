@@ -89,9 +89,16 @@ export class A2AService implements AgentExecutor {
 		requestContext: RequestContext,
 		eventBus: ExecutionEventBus,
 	): Promise<void> {
+		const taskId = requestContext.taskId;
+		if (this.running.has(taskId)) {
+			// The request handler refuses this before the SDK calls us; never
+			// replace the running entry (and publish nothing on its bus).
+			loggers.server.warn(`Task ${taskId} is already running.`);
+			return;
+		}
 		const userMessage = requestContext.userMessage;
 		// A2A context ID === AIN ADK thread ID (the SDK fills in a missing one).
-		const threadId = requestContext.contextId;
+		const threadId = userMessage.contextId as string;
 
 		// The request handler has checked that metadata and parts exist.
 		const { agentId: claimedAgentId, type } = userMessage.metadata as {
@@ -105,7 +112,6 @@ export class A2AService implements AgentExecutor {
 		const existingTask = requestContext.task;
 
 		// The SDK's id: its event bus and tasks/cancel are keyed by it.
-		const taskId = requestContext.taskId;
 
 		if (!existingTask) {
 			const initialTask: Task = {
@@ -149,12 +155,6 @@ export class A2AService implements AgentExecutor {
 			return;
 		}
 
-		if (this.running.has(taskId)) {
-			// The request handler refuses this before the SDK calls us; never
-			// replace the running entry (and publish nothing on its bus).
-			loggers.server.warn(`Task ${taskId} is already running.`);
-			return;
-		}
 		const controller = new AbortController();
 		const { signal } = controller;
 		this.running.set(taskId, { controller, eventBus, threadId });

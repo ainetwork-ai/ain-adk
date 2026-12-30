@@ -73,3 +73,31 @@ describe("A2AService failure status", () => {
 		jest.restoreAllMocks();
 	});
 });
+
+describe("A2AService abort", () => {
+	it("publishes nothing after canceled once the task is aborted", async () => {
+		jest.spyOn(loggers.server, "info").mockReturnValue(loggers.server);
+		let service!: A2AService;
+		const queryService = {
+			handleQuery: () =>
+				(async function* () {
+					yield { event: "text_chunk", data: { delta: "part" } };
+					service.abortTask("t2");
+					yield { event: "text_chunk", data: { delta: "more" } };
+				})(),
+		} as unknown as QueryService;
+		service = new A2AService(queryService);
+		const states: string[] = [];
+		await service.execute(
+			{ ...makeRequestContext(), taskId: "t2" },
+			{
+				publish: (e: { kind: string; status?: { state: string } }) =>
+					states.push(e.status?.state ?? e.kind),
+				// biome-ignore lint/suspicious/noExplicitAny: minimal event bus stub
+			} as any,
+		);
+		expect(states.at(-1)).toBe("canceled");
+		expect(states).not.toContain("completed");
+		jest.restoreAllMocks();
+	});
+});
