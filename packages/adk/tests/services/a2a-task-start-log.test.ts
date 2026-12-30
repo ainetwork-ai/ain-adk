@@ -46,3 +46,30 @@ describe("A2AService task start logging", () => {
 		infoSpy.mockRestore();
 	});
 });
+
+describe("A2AService failure status", () => {
+	it("does not send the internal error message to the caller", async () => {
+		const errorSpy = jest
+			.spyOn(loggers.server, "error")
+			.mockReturnValue(loggers.server);
+		jest.spyOn(loggers.server, "info").mockReturnValue(loggers.server);
+		const queryService = {
+			handleQuery: () =>
+				// biome-ignore lint/correctness/useYield: fails before any event
+				(async function* () {
+					throw new Error("connect ECONNREFUSED db.internal:27017");
+				})(),
+		} as unknown as QueryService;
+		const published: unknown[] = [];
+		await new A2AService(queryService).execute(
+			{ ...makeRequestContext(), taskId: "t1" },
+			// biome-ignore lint/suspicious/noExplicitAny: minimal event bus stub
+			{ publish: (e: unknown) => published.push(e) } as any,
+		);
+		const failed = JSON.stringify(published.at(-1));
+		expect(failed).toContain('"state":"failed"');
+		expect(failed).not.toContain("db.internal");
+		expect(errorSpy.mock.calls[0][1].message).toContain("db.internal");
+		jest.restoreAllMocks();
+	});
+});

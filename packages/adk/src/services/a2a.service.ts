@@ -190,7 +190,8 @@ export class A2AService implements AgentExecutor {
 				taskId,
 				threadId,
 				"failed",
-				`Agent error: ${error.message}`,
+				// The detail is logged above; the caller gets no internals.
+				"Agent error: the request could not be processed.",
 			);
 			eventBus.publish(errorUpdate);
 		} finally {
