@@ -8,6 +8,10 @@ import { setAgent } from "./config/agent";
 import { setManifest } from "./config/manifest";
 import { setModules } from "./config/modules";
 import { setOptions } from "./config/options";
+import {
+	createA2AAuthMiddleware,
+	keepA2ARawBody,
+} from "./middlewares/a2a-auth.middleware";
 import { AuthMiddleware } from "./middlewares/auth.middleware";
 import { createAuthzMiddleware } from "./middlewares/authz.middleware";
 import { errorMiddleware } from "./middlewares/error.middleware";
@@ -17,6 +21,7 @@ import {
 } from "./middlewares/request-context.middleware";
 import type {
 	A2AModule,
+	A2AReceiveConfig,
 	AuthModule,
 	MCPModule,
 	MemoryModule,
@@ -32,7 +37,7 @@ import type {
 } from "./types/agent";
 import type { AuthzConfig } from "./types/authz";
 import type { StreamEvent } from "./types/stream";
-import { interceptConsole } from "./utils/logger";
+import { interceptConsole, loggers } from "./utils/logger";
 
 export type {
 	AinAgentManifest,
@@ -43,6 +48,8 @@ export type {
 
 import { container } from "./container";
 import isValidUrl from "./utils/isValidUrl";
+
+export { addressFromPrivateKey } from "./utils/a2a-auth";
 
 /**
  * Main class for AI Network Agent Development Kit (AIN-ADK).
@@ -84,6 +91,7 @@ export class AINAgent {
 	/** Optional fallback handler when intent matching fails */
 	public onIntentFallback?: OnIntentFallback;
 	public onIntentFulfill?: OnIntentFulfill;
+	private a2a?: A2AReceiveConfig;
 	private initialization?: Promise<void>;
 
 	/**
@@ -98,6 +106,8 @@ export class AINAgent {
 	 * @param authScheme - Authentication middleware for securing endpoints
 	 * @param options - Optional configuration options
 	 * @param options.onIntentFallback - Fallback handler when intent matching fails
+	 * @throws Error if the removed `options.a2a` is passed (configure
+	 *   `new A2AModule({ auth })` instead)
 	 */
 	constructor(
 		manifest: AinAgentManifest,
@@ -115,6 +125,15 @@ export class AINAgent {
 			intentMode?: "single" | "multi";
 		},
 	) {
+		// First, so a malformed option leaves no global state behind.
+		if ((options as { a2a?: unknown } | undefined)?.a2a !== undefined) {
+			throw new Error(
+				'options.a2a was removed: pass a2aModule: new A2AModule({ auth: "wallet", trustedAgents }) or new A2AModule({ auth: "none" })',
+			);
+		}
+		// How /a2a accepts requests; closed without an A2AModule that says so.
+		this.a2a = modules.a2aModule?.getReceiveConfig();
+
 		// Mirror console.log/warn/error into the log file (no-op without
 		// LOG_FILE_PATH) so start/shutdown banners are part of the log record.
 		interceptConsole();
@@ -139,7 +158,6 @@ export class AINAgent {
 		this.authz = modules.authz;
 		this.onIntentFallback = options?.onIntentFallback;
 		this.onIntentFulfill = options?.onIntentFulfill;
-
 		// Set global modules for easy access
 		setModules({
 			modelModule: modules.modelModule,
@@ -174,7 +192,14 @@ export class AINAgent {
 		this.app.use(accessLogMiddleware());
 		this.app.use(helmet());
 		this.app.use(cors());
-		this.app.use(express.json({ limit: "25mb" }));
+		// The A2A wallet check hashes the exact bytes received; keep them only
+		// for /a2a, and only when that check is on.
+		this.app.use(
+			express.json({
+				limit: "25mb",
+				verify: this.a2a?.auth === "wallet" ? keepA2ARawBody : undefined,
+			}),
+		);
 		this.app.use(express.urlencoded({ limit: "25mb", extended: true }));
 	}
 
@@ -260,10 +285,39 @@ export class AINAgent {
 		this.app.use("/intent", ...guards, createIntentRouter());
 		this.app.use("/api", ...guards, createApiRouter());
 
-		if (isValidUrl(this.manifest.url)) {
-			this.app.use("/a2a", createA2ARouter());
-		}
+		this.initializeA2ARoute();
 	};
+
+	/** Mounts `/a2a` as the A2AModule's `auth` says; closed otherwise. */
+	private initializeA2ARoute(): void {
+		if (!this.a2a) {
+			loggers.a2a.info(
+				'A2A endpoint /a2a is closed. To open it, pass a2aModule: new A2AModule({ auth: "wallet", trustedAgents: [...] }) or new A2AModule({ auth: "none" }).',
+			);
+			return;
+		}
+		if (!isValidUrl(this.manifest.url)) {
+			loggers.a2a.warn(
+				"A2A endpoint /a2a is not mounted: manifest.url is missing or not an http(s) URL.",
+			);
+			return;
+		}
+		if (this.a2a.auth === "none") {
+			loggers.a2a.warn(
+				'A2A endpoint /a2a is open without authentication (A2AModule auth "none"): any caller that reaches it can act as any user.',
+			);
+			this.app.use("/a2a", createA2ARouter());
+			return;
+		}
+		this.app.use(
+			"/a2a",
+			createA2AAuthMiddleware(
+				this.generateAgentCard().url,
+				this.a2a.trustedAgents,
+			),
+			createA2ARouter(),
+		);
+	}
 
 	/**
 	 * Starts the Express server on the specified port.

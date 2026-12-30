@@ -1,4 +1,8 @@
-export { A2AModule } from "./a2a/a2a.module.js";
+export {
+	A2AModule,
+	type A2AModuleOptions,
+	type A2AReceiveConfig,
+} from "./a2a/a2a.module.js";
 export { AuthModule } from "./auth/auth.module.js";
 export { MCPModule } from "./mcp/mcp.module.js";
 export type {

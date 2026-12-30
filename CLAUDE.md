@@ -78,6 +78,7 @@ The rest of this file describes the SDK (`packages/adk`).
      - RESTful API for inter-agent communication
      - Agent discovery via well-known endpoints
      - Task delegation with context passing
+     - `new A2AModule({ auth })` holds the A2A configuration for both directions (`A2AModuleOptions`, validated in its constructor): `{ auth: "wallet", privateKey }` signs every outgoing A2A POST (only a JSON-RPC transport with a wrapped fetch is registered) and sends its address as `metadata.agentId`; `trustedAgents` / `auth: "none"` open `/a2a`, read by `AINAgent` through `getReceiveConfig()`
 
 3. **Configuration Layer** (`packages/adk/src/config/`)
    - `agent.ts`: Global agent instance access
@@ -159,7 +160,7 @@ The rest of this file describes the SDK (`packages/adk`).
 4. **API Endpoints**
    - Standard query endpoints: `/query`
    - API for agent management: `/api`
-   - A2A endpoints: `/a2a` (only available in A2A server mode)
+   - A2A endpoints: `/a2a`, mounted only when `manifest.url` is valid and the `A2AModule`'s receive config (`getReceiveConfig()`) is set: `{ auth: "wallet", trustedAgents }` (non-empty) (bearer token signed per request, verified by `packages/adk/src/middlewares/a2a-auth.middleware.ts`; the verified address owns the thread and, via `OwnedTaskStore` in `packages/adk/src/routes/a2a.routes.ts`, the A2A tasks) or `{ auth: "none" }` (caller-supplied `metadata.agentId`). Otherwise closed (404). Tokens: `packages/adk/src/utils/a2a-auth.ts`
 
 5. **Testing**
    - Use Jest for unit tests

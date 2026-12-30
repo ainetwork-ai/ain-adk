@@ -14,6 +14,7 @@ import {
 	DefaultExecutionEventBusManager,
 	DefaultRequestHandler,
 	JsonRpcTransportHandler,
+	ServerCallContext,
 } from "@a2a-js/sdk/server";
 import type { Request, Response } from "express";
 import type { A2AService } from "@/services/a2a.service.js";
@@ -65,8 +66,17 @@ export class A2AController {
 	 */
 	public handleA2ARequest = async (req: Request, res: Response) => {
 		try {
+			// Set by the wallet auth middleware: the verified caller address.
+			const caller: string | undefined = res.locals.a2aCaller;
+			const context = caller
+				? new ServerCallContext(undefined, {
+						isAuthenticated: true,
+						userName: caller,
+					})
+				: undefined;
 			const rpcResponseOrStream = await this.jsonRpcTransportHandler.handle(
 				req.body,
+				context,
 			);
 
 			// Handle streaming responses (AsyncGenerator)

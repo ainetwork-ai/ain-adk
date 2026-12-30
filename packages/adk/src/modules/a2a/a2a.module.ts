@@ -7,13 +7,22 @@ import type {
 	TaskStatusUpdateEvent,
 	TextPart,
 } from "@a2a-js/sdk";
-import { type Client as A2AClient, ClientFactory } from "@a2a-js/sdk/client";
+import {
+	type Client as A2AClient,
+	ClientFactory,
+	JsonRpcTransportFactory,
+} from "@a2a-js/sdk/client";
 import {
 	CONNECTOR_PROTOCOL_TYPE,
 	type ConnectorTool,
 } from "@/types/connector.js";
 import { ThreadType } from "@/types/memory.js";
 import type { StreamEvent } from "@/types/stream.js";
+import {
+	addressFromPrivateKey,
+	isAddress,
+	signA2AToken,
+} from "@/utils/a2a-auth.js";
 import { loggers } from "@/utils/logger.js";
 import { sanitizeThinkingData, withAdkThinkingArg } from "@/utils/tool-args.js";
 import { A2AConnector } from "./a2a.connector.js";
@@ -43,6 +52,116 @@ const FAILED_TASK_STATES = new Set(["failed", "rejected", "canceled"]);
  */
 class A2ATaskFailedError extends Error {}
 
+/**
+ * A fetch that adds a wallet-signed bearer token to every POST: one token per
+ * HTTP request, bound to the URL it is sent to and its exact body.
+ */
+const createSigningFetch =
+	(privateKey: string): typeof fetch =>
+	async (input, init) => {
+		if (init?.method?.toUpperCase() !== "POST") return fetch(input, init);
+		if (typeof init.body !== "string") {
+			throw new Error("A2A request body must be a string to be signed");
+		}
+		const aud =
+			typeof input === "string"
+				? input
+				: input instanceof URL
+					? input.href
+					: input.url;
+		const headers = new Headers(init.headers);
+		headers.set(
+			"Authorization",
+			`Bearer ${signA2AToken({ privateKey, aud, body: init.body })}`,
+		);
+		return fetch(input, { ...init, headers });
+	};
+
+/**
+ * How this agent calls and is called over A2A.
+ *
+ * - none (`{}` or no options): requests are sent unsigned; `/a2a` is closed.
+ * - `{ auth: "none" }`: requests are sent unsigned; `/a2a` is open to anyone,
+ *   and the caller-supplied `metadata.agentId` is trusted. Only for a network
+ *   you trust.
+ * - `{ auth: "wallet", privateKey?, trustedAgents? }`: with `privateKey`
+ *   (64 hex characters, with or without 0x) every request carries a token
+ *   signed by it and its address is sent as `metadata.agentId`; with a
+ *   non-empty `trustedAgents` (0x + 40 hex, any casing) `/a2a` accepts only
+ *   requests signed by one of them, and the signer owns the thread. At least
+ *   one of the two is required.
+ */
+export type A2AModuleOptions =
+	| { auth?: undefined }
+	| { auth: "none" }
+	| { auth: "wallet"; privateKey?: string; trustedAgents?: string[] };
+
+/** How `/a2a` accepts requests; `undefined` means it is not mounted. */
+export type A2AReceiveConfig =
+	| { auth: "none" }
+	| { auth: "wallet"; trustedAgents: string[] };
+
+const OPTIONS_HINT =
+	'{ auth: "wallet", privateKey?, trustedAgents? } or { auth: "none" }';
+
+/** Checks JavaScript callers too; returns the receive side and the key. */
+const parseOptions = (
+	options: unknown,
+): { receive?: A2AReceiveConfig; privateKey?: string } => {
+	if (
+		typeof options !== "object" ||
+		options === null ||
+		Array.isArray(options)
+	) {
+		throw new Error(
+			`Invalid A2AModule options: ${JSON.stringify(options)} (expected ${OPTIONS_HINT})`,
+		);
+	}
+	const { auth, privateKey, trustedAgents } = options as {
+		auth?: unknown;
+		privateKey?: string;
+		trustedAgents?: unknown;
+	};
+	if (auth === undefined) {
+		if (privateKey !== undefined || trustedAgents !== undefined) {
+			throw new Error(
+				'A2AModule options need auth: use new A2AModule({ auth: "wallet", privateKey, trustedAgents })',
+			);
+		}
+		return {};
+	}
+	if (auth === "none") {
+		if (privateKey !== undefined || trustedAgents !== undefined) {
+			throw new Error('auth "none" takes no privateKey or trustedAgents');
+		}
+		return { receive: { auth: "none" } };
+	}
+	if (auth !== "wallet") {
+		throw new Error(
+			`Invalid auth "${String(auth)}": expected "wallet" or "none"`,
+		);
+	}
+	if (trustedAgents !== undefined && !Array.isArray(trustedAgents)) {
+		throw new Error("trustedAgents must be an array of agent addresses");
+	}
+	const bad = trustedAgents?.find((address) => !isAddress(address));
+	if (bad !== undefined) {
+		throw new Error(
+			`Invalid address in trustedAgents: ${JSON.stringify(bad)} (expected 0x followed by 40 hex characters)`,
+		);
+	}
+	const receives = trustedAgents !== undefined && trustedAgents.length > 0;
+	if (privateKey === undefined && !receives) {
+		throw new Error(
+			'auth "wallet" needs a privateKey or a non-empty trustedAgents',
+		);
+	}
+	return {
+		receive: receives ? { auth: "wallet", trustedAgents } : undefined,
+		privateKey,
+	};
+};
+
 export class A2AModule {
 	/** Communication attempts per send: the first call plus one retry. */
 	private static readonly MAX_SEND_ATTEMPTS = 2;
@@ -51,7 +170,41 @@ export class A2AModule {
 	private a2aConnectors: Map<string, A2AConnector> = new Map();
 	/** In-flight A2A task id per `${connectorName}|${threadId}` */
 	private a2aTasks: Map<string, string> = new Map();
-	private agentId: string = randomUUID(); /* FIXME */
+	/** Sent as metadata.agentId: this agent's address when it signs, else random. */
+	private agentId: string;
+	private clientFactory: ClientFactory;
+	private receive?: A2AReceiveConfig;
+
+	/**
+	 * @param options - see {@link A2AModuleOptions}
+	 * @throws Error if the options are malformed or configure nothing
+	 */
+	constructor(options: A2AModuleOptions = {}) {
+		const { receive, privateKey } = parseOptions(options);
+		this.receive = receive;
+		if (privateKey === undefined) {
+			this.agentId = randomUUID();
+			this.clientFactory = new ClientFactory();
+			return;
+		}
+		this.agentId = addressFromPrivateKey(privateKey);
+		// Only the signed JSON-RPC transport (what /a2a speaks) is registered,
+		// so a peer offering no JSON-RPC interface fails instead of getting an
+		// unsigned request. The agent card is fetched by the default card
+		// resolver with the plain global fetch.
+		this.clientFactory = new ClientFactory({
+			transports: [
+				new JsonRpcTransportFactory({
+					fetchImpl: createSigningFetch(privateKey),
+				}),
+			],
+		});
+	}
+
+	/** How `/a2a` accepts requests; `undefined` keeps it closed. */
+	public getReceiveConfig(): A2AReceiveConfig | undefined {
+		return this.receive;
+	}
 
 	/**
 	 * Registers a new A2A peer server URL for connection.
@@ -85,7 +238,7 @@ export class A2AModule {
 
 	private async getOrCreateClient(connector: A2AConnector): Promise<A2AClient> {
 		if (!connector.client) {
-			connector.client = await new ClientFactory().createFromUrl(connector.url);
+			connector.client = await this.clientFactory.createFromUrl(connector.url);
 		}
 		return connector.client;
 	}

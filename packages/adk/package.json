@@ -77,6 +77,8 @@
 	"dependencies": {
 		"@a2a-js/sdk": "^0.3.14",
 		"@modelcontextprotocol/sdk": "^1.32.3",
+		"@noble/curves": "^1.9.8",
+		"@noble/hashes": "^1.8.2",
 		"cors": "^2.8.6",
 		"dotenv": "^16.6.1",
 		"express": "^5.3.0",
