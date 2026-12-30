@@ -9,13 +9,16 @@ const T0 = 1_800_000_000_000;
 const as = (userName: string) =>
 	new ServerCallContext(undefined, { isAuthenticated: true, userName });
 
-const task = (id: string, text = "q"): Task => ({
+const task = (
+	id: string,
+	state: Task["status"]["state"] = "completed",
+): Task => ({
 	kind: "task",
 	id,
 	contextId: "c",
-	status: { state: "working" },
+	status: { state },
 	history: [
-		{ kind: "message", messageId: id, role: "user", parts: [{ kind: "text", text }] },
+		{ kind: "message", messageId: id, role: "user", parts: [{ kind: "text", text: "q" }] },
 	],
 });
 
@@ -31,7 +34,7 @@ describe("OwnedTaskStore eviction", () => {
 		jest.restoreAllMocks();
 	});
 
-	it("drops a task not saved for more than an hour, with its owner record", async () => {
+	it("drops a finished task not saved for more than an hour, with its owner record", async () => {
 		const store = new OwnedTaskStore();
 		await store.save(task("old"), as("x"));
 		now = T0 + HOUR + MINUTE;
@@ -41,6 +44,31 @@ describe("OwnedTaskStore eviction", () => {
 		await store.save(task("old"), as("y"));
 		expect(await store.load("old", as("y"))).toBeDefined();
 		expect(await store.load("old", as("x"))).toBeUndefined();
+	});
+
+	it.each(["failed", "canceled", "rejected"] as const)(
+		"drops a %s task after an hour too",
+		async (state) => {
+			const store = new OwnedTaskStore();
+			await store.save(task("old", state), as("x"));
+			now = T0 + HOUR + MINUTE;
+			await store.save(task("new"), as("x"));
+			expect(await store.load("old", as("x"))).toBeUndefined();
+		},
+	);
+
+	it("keeps an unfinished task for 24 hours after its last save", async () => {
+		const store = new OwnedTaskStore();
+		await store.save(task("waiting", "input-required"), as("x"));
+		await store.save(task("running", "working"), as("x"));
+		now = T0 + 23 * HOUR;
+		await store.save(task("trigger-1"), as("x"));
+		expect(await store.load("waiting", as("x"))).toBeDefined();
+		expect(await store.load("running", as("x"))).toBeDefined();
+		now = T0 + 24 * HOUR + MINUTE;
+		await store.save(task("trigger-2"), as("x"));
+		expect(await store.load("waiting", as("x"))).toBeUndefined();
+		expect(await store.load("running", as("x"))).toBeUndefined();
 	});
 
 	it("keeps a task saved within the last hour", async () => {
@@ -67,7 +95,7 @@ describe("OwnedTaskStore eviction", () => {
 
 	it("returns copies, like the SDK's in-memory store", async () => {
 		const store = new OwnedTaskStore();
-		const saved = task("t");
+		const saved = task("t", "working");
 		await store.save(saved, as("x"));
 		saved.status = { state: "completed" };
 		const loaded = await store.load("t", as("x"));

@@ -9,8 +9,17 @@ import { getAgent } from "@/config/agent";
 import { container } from "@/container";
 import { A2AController } from "../controllers/a2a.controller.js";
 
-/** A task not saved for this long is dropped. */
-const TASK_TTL_MS = 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+/** A finished task not saved for this long is dropped. */
+const FINISHED_TASK_TTL_MS = HOUR_MS;
+/** An unfinished task (working, waiting for input, ...) is kept this long. */
+const UNFINISHED_TASK_TTL_MS = 24 * HOUR_MS;
+const FINISHED_STATES = new Set([
+	"completed",
+	"failed",
+	"canceled",
+	"rejected",
+]);
 /** Expired tasks are swept on save, at most this often. */
 const SWEEP_INTERVAL_MS = 60 * 1000;
 
@@ -21,7 +30,8 @@ const SWEEP_INTERVAL_MS = 60 * 1000;
  * Without auth every owner is undefined, so all callers share the tasks.
  *
  * Like the SDK's InMemoryTaskStore it stores and returns shallow copies.
- * Unlike it, a task not saved for an hour is dropped (swept lazily on save).
+ * Unlike it, tasks expire (swept lazily on save): a finished task one hour
+ * after its last save, an unfinished one after 24 hours.
  */
 export class OwnedTaskStore implements TaskStore {
 	private tasks = new Map<
@@ -50,7 +60,10 @@ export class OwnedTaskStore implements TaskStore {
 		if (now - this.lastSweep >= SWEEP_INTERVAL_MS) {
 			this.lastSweep = now;
 			for (const [id, entry] of this.tasks) {
-				if (now - entry.savedAt > TASK_TTL_MS) this.tasks.delete(id);
+				const ttl = FINISHED_STATES.has(entry.task.status?.state)
+					? FINISHED_TASK_TTL_MS
+					: UNFINISHED_TASK_TTL_MS;
+				if (now - entry.savedAt > ttl) this.tasks.delete(id);
 			}
 		}
 	}
