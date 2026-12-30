@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { StatusCodes } from "http-status-codes";
 import type { MemoryModule } from "@/modules/index.js";
+import { AinHttpError } from "@/types/agent.js";
 import type { ListOptions } from "@/types/list.js";
 import type { UserWorkflow } from "@/types/memory.js";
 import type { WorkflowVariableResolver } from "./workflow-variable-resolver.service.js";
@@ -34,7 +36,8 @@ export class UserWorkflowService {
 		const { content, title, definition } =
 			this.workflowVariableResolver.resolveForCreation(normalizedWorkflow);
 		if (!definition) {
-			throw new Error(
+			throw new AinHttpError(
+				StatusCodes.BAD_REQUEST,
 				"Workflow definition is required: structured definition missing or invalid",
 			);
 		}

@@ -1,4 +1,6 @@
+import { StatusCodes } from "http-status-codes";
 import type { MemoryModule, ModelModule } from "@/modules";
+import { AinHttpError } from "@/types/agent.js";
 import type { StreamEvent } from "@/types/stream.js";
 import { renderDocument } from "@/utils/document-render.js";
 import { loggers } from "@/utils/logger.js";
@@ -25,11 +27,17 @@ export class DocumentAdviceService {
 	): AsyncGenerator<StreamEvent> {
 		const documentMemory = this.memoryModule.getDocumentMemory();
 		if (!documentMemory) {
-			throw new Error("Document memory is not initialized");
+			throw new AinHttpError(
+				StatusCodes.SERVICE_UNAVAILABLE,
+				"Document memory is not initialized",
+			);
 		}
 		const document = await documentMemory.getDocument(documentId);
 		if (!document) {
-			throw new Error(`Document not found: ${documentId}`);
+			throw new AinHttpError(
+				StatusCodes.NOT_FOUND,
+				`Document not found: ${documentId}`,
+			);
 		}
 
 		const renderedContent = renderDocument(document);
