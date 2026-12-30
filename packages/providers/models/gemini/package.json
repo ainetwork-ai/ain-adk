@@ -1,0 +1,50 @@
+{
+  "name": "@ainetwork/adk-provider-model-gemini",
+  "version": "0.9.0-beta.0",
+  "description": "Google Gemini model provider for @ainetwork/adk",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ainetwork-ai/ain-adk.git",
+    "directory": "packages/providers/models/gemini"
+  },
+  "homepage": "https://github.com/ainetwork-ai/ain-adk/tree/main/packages/providers/models/gemini#readme",
+  "bugs": "https://github.com/ainetwork-ai/ain-adk/issues",
+  "author": "AI Network (https://ainetwork.ai)",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "clean": "rm -rf dist"
+  },
+  "dependencies": {
+    "@google/genai": "^1.52.0"
+  },
+  "peerDependencies": {
+    "@ainetwork/adk": "workspace:^"
+  },
+  "devDependencies": {
+    "@ainetwork/adk": "workspace:^",
+    "typescript": "^5.9.3"
+  },
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  }
+}

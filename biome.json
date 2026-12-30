@@ -6,7 +6,7 @@
 		"useIgnoreFile": false
 	},
 	"files": {
-		"includes": ["src/**/*.ts"],
+		"includes": ["packages/adk/src/**/*.ts"],
 		"ignoreUnknown": false
 	},
 	"formatter": {
