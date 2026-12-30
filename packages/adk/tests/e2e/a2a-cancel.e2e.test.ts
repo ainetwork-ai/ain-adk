@@ -92,8 +92,11 @@ describe("A2A caller stop end to end", () => {
 					getDocumentMemory: () => undefined,
 					getScheduleRunMemory: () => undefined,
 				} as unknown as MemoryModule,
+				a2aModule: new A2AModule({
+					auth: "wallet",
+					trustedAgents: [ADDRESS],
+				}),
 			},
-			{ a2a: { auth: "wallet", trustedAgents: [ADDRESS] } },
 		);
 		server.removeAllListeners("request");
 		server.on("request", agent.app);
@@ -136,7 +139,7 @@ describe("A2A caller stop end to end", () => {
 		});
 
 	const start = async (signal?: AbortSignal) => {
-		const module = new A2AModule({ privateKey: KEY });
+		const module = new A2AModule({ auth: "wallet", privateKey: KEY });
 		await module.addA2AConnector({ receiver: baseUrl });
 		return module.sendTask({
 			connectorName: "receiver",

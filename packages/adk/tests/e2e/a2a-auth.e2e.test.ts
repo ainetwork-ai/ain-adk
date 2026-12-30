@@ -66,8 +66,11 @@ describe("A2A wallet auth end to end", () => {
 					getDocumentMemory: () => undefined,
 					getScheduleRunMemory: () => undefined,
 				} as unknown as MemoryModule,
+				a2aModule: new A2AModule({
+					auth: "wallet",
+					trustedAgents: [ADDRESS],
+				}),
 			},
-			{ a2a: { auth: "wallet", trustedAgents: [ADDRESS] } },
 		);
 		server.removeAllListeners("request");
 		server.on("request", agent.app);
@@ -91,7 +94,7 @@ describe("A2A wallet auth end to end", () => {
 	};
 
 	it("a trusted key gets an answer and owns the thread by its address", async () => {
-		const result = await ask(new A2AModule({ privateKey: KEY }));
+		const result = await ask(new A2AModule({ auth: "wallet", privateKey: KEY }));
 		expect(result).toContain("pong");
 		expect(calls).toEqual([
 			expect.objectContaining({ userId: ADDRESS, threadId: "thread-e2e" }),
@@ -99,7 +102,7 @@ describe("A2A wallet auth end to end", () => {
 	});
 
 	it("an untrusted key is refused", async () => {
-		await expect(ask(new A2AModule({ privateKey: OTHER_KEY }))).rejects.toThrow(
+		await expect(ask(new A2AModule({ auth: "wallet", privateKey: OTHER_KEY }))).rejects.toThrow(
 			/401/,
 		);
 		expect(calls).toHaveLength(0);

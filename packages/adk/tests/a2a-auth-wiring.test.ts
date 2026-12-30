@@ -1,7 +1,13 @@
 import request from "supertest";
 import { container } from "@/container";
 import { AINAgent } from "@/index";
-import type { AuthModule, MemoryModule, ModelModule } from "@/modules";
+import {
+	A2AModule,
+	type A2AModuleOptions,
+	type AuthModule,
+	type MemoryModule,
+	type ModelModule,
+} from "@/modules";
 import type { QueryService } from "@/services/query.service";
 import { signA2AToken } from "@/utils/a2a-auth";
 import { loggers } from "@/utils/logger";
@@ -32,6 +38,12 @@ function fakeModules() {
 	} as unknown as MemoryModule;
 	return { authModule, modelModule, memoryModule };
 }
+
+/** Modules with an A2AModule built from these options. */
+const withA2A = (options: A2AModuleOptions) => ({
+	...fakeModules(),
+	a2aModule: new A2AModule(options),
+});
 
 const rpcBody = (agentId = "spoofed-user") =>
 	JSON.stringify({
@@ -87,6 +99,30 @@ describe("AINAgent /a2a authentication", () => {
 		return r.send(body);
 	};
 
+	describe("closed by default", () => {
+		it.each([
+			["no A2AModule", () => fakeModules()],
+			["new A2AModule()", () => withA2A({})],
+			["a calling-only wallet module", () => withA2A({ auth: "wallet", privateKey: KEY })],
+			["an empty trustedAgents list", () => withA2A({ auth: "wallet", privateKey: KEY, trustedAgents: [] })],
+		])("does not mount /a2a with %s", async (_name, modules) => {
+			const agent = new AINAgent(MANIFEST, modules());
+			const r = await post(agent, rpcBody());
+			expect(r.status).toBe(404);
+			expect(infoSpy).toHaveBeenCalledWith(expect.stringContaining("closed"));
+		});
+
+		it("rejects the removed options.a2a, pointing to A2AModule", () => {
+			expect(
+				() =>
+					new AINAgent(MANIFEST, fakeModules(), {
+						// biome-ignore lint/suspicious/noExplicitAny: a JavaScript caller
+						a2a: { auth: "none" },
+					} as any),
+			).toThrow(/new A2AModule\(\{ auth/);
+		});
+	});
+
 	describe("default (no a2a option)", () => {
 		it("does not mount /a2a and logs how to open it", async () => {
 			const agent = new AINAgent(MANIFEST, fakeModules());
@@ -106,9 +142,7 @@ describe("AINAgent /a2a authentication", () => {
 
 	describe('auth: "none"', () => {
 		it("lets the request through with the caller-supplied identity and warns", async () => {
-			const agent = new AINAgent(MANIFEST, fakeModules(), {
-				a2a: { auth: "none" },
-			});
+			const agent = new AINAgent(MANIFEST, withA2A({ auth: "none" }));
 			expect(warnSpy).toHaveBeenCalledTimes(1);
 			const r = await post(agent, rpcBody("caller-said"));
 			expect(r.status).toBe(200);
@@ -118,9 +152,7 @@ describe("AINAgent /a2a authentication", () => {
 		});
 
 		it("keeps tasks shared between callers, as before", async () => {
-			const agent = new AINAgent(MANIFEST, fakeModules(), {
-				a2a: { auth: "none" },
-			});
+			const agent = new AINAgent(MANIFEST, withA2A({ auth: "none" }));
 			const sent = await post(agent, rpcBody("one-caller"));
 			const taskId = sent.body.result.id;
 			const got = await post(
@@ -138,8 +170,7 @@ describe("AINAgent /a2a authentication", () => {
 		it("is not mounted without a valid manifest url, and says why", async () => {
 			const agent = new AINAgent(
 				{ name: "t", description: "t" },
-				fakeModules(),
-				{ a2a: { auth: "none" } },
+				withA2A({ auth: "none" }),
 			);
 			const r = await post(agent, rpcBody());
 			expect(r.status).toBe(404);
@@ -151,9 +182,7 @@ describe("AINAgent /a2a authentication", () => {
 
 	describe('auth: "wallet"', () => {
 		const walletAgent = (trustedAgents = [CHECKSUM_ADDRESS]) =>
-			new AINAgent(MANIFEST, fakeModules(), {
-				a2a: { auth: "wallet", trustedAgents },
-			});
+			new AINAgent(MANIFEST, withA2A({ auth: "wallet", trustedAgents }));
 		const bearer = (body: string, aud = AUD) =>
 			`Bearer ${signA2AToken({ privateKey: KEY, aud, body })}`;
 
@@ -222,42 +251,6 @@ describe("AINAgent /a2a authentication", () => {
 			const r = await request(walletAgent().app).get("/a2a");
 			expect(r.status).toBe(401);
 		});
-
-		it("rejects a malformed trusted address at construction", () => {
-			expect(() => walletAgent(["0x1234"])).toThrow(/trustedAgents/);
-			expect(
-				() =>
-					new AINAgent(MANIFEST, fakeModules(), {
-						// biome-ignore lint/suspicious/noExplicitAny: a JavaScript caller
-						a2a: { auth: "wallet" } as any,
-					}),
-			).toThrow(/trustedAgents/);
-		});
-
-		it.each([
-			["null", null],
-			["a string", "wallet"],
-			["a number", 1],
-			["an array", []],
-		])("rejects a2a set to %s with a clear error", (_name, value) => {
-			expect(
-				() =>
-					new AINAgent(MANIFEST, fakeModules(), {
-						// biome-ignore lint/suspicious/noExplicitAny: a JavaScript caller
-						a2a: value as any,
-					}),
-			).toThrow(/Invalid options\.a2a/);
-		});
-
-		it("rejects an unknown auth mode at construction", () => {
-			expect(
-				() =>
-					new AINAgent(MANIFEST, fakeModules(), {
-						// biome-ignore lint/suspicious/noExplicitAny: a JavaScript caller
-						a2a: { auth: "token" } as any,
-					}),
-			).toThrow(/a2a.auth/);
-		});
 	});
 
 	describe("raw body retention", () => {
@@ -273,26 +266,20 @@ describe("AINAgent /a2a authentication", () => {
 		};
 
 		it("is not kept for other routes under wallet auth", async () => {
-			const agent = new AINAgent(MANIFEST, fakeModules(), {
-				a2a: { auth: "wallet", trustedAgents: [ADDRESS] },
-			});
+			const agent = new AINAgent(MANIFEST, withA2A({ auth: "wallet", trustedAgents: [ADDRESS] }));
 			expect((await probe(agent, "/probe")).body).toEqual({ kept: false });
 			expect((await probe(agent, "/a2a-probe")).body).toEqual({ kept: false });
 		});
 
 		it("is not kept without wallet auth, even on /a2a", async () => {
-			const agent = new AINAgent(MANIFEST, fakeModules(), {
-				a2a: { auth: "none" },
-			});
+			const agent = new AINAgent(MANIFEST, withA2A({ auth: "none" }));
 			expect((await probe(agent, "/a2a/probe")).body).toEqual({ kept: false });
 		});
 
 		it.each(["/a2a", "/A2A", "/a2a/", "/a2a?x=1"])(
 			"is kept for %s under wallet auth (the request verifies)",
 			async (path) => {
-				const agent = new AINAgent(MANIFEST, fakeModules(), {
-					a2a: { auth: "wallet", trustedAgents: [ADDRESS] },
-				});
+				const agent = new AINAgent(MANIFEST, withA2A({ auth: "wallet", trustedAgents: [ADDRESS] }));
 				const body = rpcBody();
 				const token = signA2AToken({ privateKey: KEY, aud: AUD, body });
 				const r = await request(agent.app)
