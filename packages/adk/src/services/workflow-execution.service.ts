@@ -394,6 +394,7 @@ export class WorkflowExecutionService {
 					task,
 					thread,
 					taskResults,
+					signal,
 				);
 				let result = await stream.next();
 				while (!result.done) {

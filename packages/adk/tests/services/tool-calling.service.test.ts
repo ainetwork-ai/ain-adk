@@ -785,6 +785,31 @@ describe("ToolCallingService", () => {
 			logError.mockRestore();
 		});
 
+		it("passes the query's signal to the A2A call", async () => {
+			const model = makeModel([
+				streamOf([a2aCall(0, "id_x", "agentX", "x?")]),
+				streamOf([textChunk("done")]),
+			]);
+			const a2a = {
+				useTool: jest.fn(async function* () {
+					yield* [];
+					return "ok";
+				}),
+			} as unknown as A2AModule;
+			const svc = new ToolCallingService(makeModelModule(model), a2a);
+			const signal = new AbortController().signal;
+			await drain(
+				svc.run({
+					messages: [],
+					tools: [a2aTool("agentX")],
+					query: "q",
+					thread: makeThread(),
+					signal,
+				}),
+			);
+			expect((a2a.useTool as jest.Mock).mock.calls[0][3]).toBe(signal);
+		});
+
 		it("emits every tool's thinking_process before any tool output", async () => {
 			const model = makeModel([
 				streamOf([

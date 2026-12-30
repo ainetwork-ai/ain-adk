@@ -245,6 +245,7 @@ export class A2AModule {
 		query: string,
 		threadId: string,
 		metadata?: Record<string, unknown>,
+		signal?: AbortSignal,
 	): AsyncGenerator<StreamEvent, string, unknown> {
 		const finalText: string[] = [];
 		const key = this.taskKey(connector.name, threadId);
@@ -270,69 +271,87 @@ export class A2AModule {
 		};
 
 		const client = await this.getOrCreateClient(connector);
-		const stream = client.sendMessageStream(params);
-		for await (const event of stream) {
-			if (event.kind === "status-update") {
-				const typedEvent = event as TaskStatusUpdateEvent;
-				if (typedEvent.final && typedEvent.status.state !== "input-required") {
-					this.a2aTasks.delete(key);
-				}
-				failIfTerminal(typedEvent.status);
-
-				if (typedEvent.status.state === "working") {
-					const text = (typedEvent.status.message?.parts[0] as TextPart)?.text;
-					if (!text) {
-						continue;
+		// Aborting this request closes the connection, and the receiver cancels
+		// the task. It is aborted when this stream ends early or fails, and when
+		// the caller's signal fires (even while waiting for the next event).
+		const controller = new AbortController();
+		const stop = () => controller.abort();
+		signal?.addEventListener("abort", stop, { once: true });
+		if (signal?.aborted) stop();
+		try {
+			const stream = client.sendMessageStream(params, {
+				signal: controller.signal,
+			});
+			for await (const event of stream) {
+				if (event.kind === "status-update") {
+					const typedEvent = event as TaskStatusUpdateEvent;
+					if (
+						typedEvent.final &&
+						typedEvent.status.state !== "input-required"
+					) {
+						this.a2aTasks.delete(key);
 					}
+					failIfTerminal(typedEvent.status);
 
-					let thinkingData: {
-						title: string;
-						description: string;
-						metadata?: Record<string, unknown>;
-					};
-					try {
-						thinkingData = JSON.parse(text);
-					} catch (error) {
-						loggers.a2a.warn(
-							"Failed to parse A2A working status as JSON; using plain text fallback",
-							{ error, text },
-						);
-						thinkingData = { title: text, description: "" };
-					}
+					if (typedEvent.status.state === "working") {
+						const text = (typedEvent.status.message?.parts[0] as TextPart)
+							?.text;
+						if (!text) {
+							continue;
+						}
 
-					yield {
-						event: "thinking_process",
-						data: sanitizeThinkingData(thinkingData),
-					};
-				} else if (typedEvent.status.state === "completed") {
-					const texts = typedEvent.status.message?.parts
-						.filter((part) => part.kind === "text")
-						.map((part: TextPart) => part.text)
-						.join("\n");
-					if (texts) {
-						finalText.push(texts);
-						yield {
-							event: "text_chunk",
-							data: { delta: texts },
+						let thinkingData: {
+							title: string;
+							description: string;
+							metadata?: Record<string, unknown>;
 						};
+						try {
+							thinkingData = JSON.parse(text);
+						} catch (error) {
+							loggers.a2a.warn(
+								"Failed to parse A2A working status as JSON; using plain text fallback",
+								{ error, text },
+							);
+							thinkingData = { title: text, description: "" };
+						}
+
+						yield {
+							event: "thinking_process",
+							data: sanitizeThinkingData(thinkingData),
+						};
+					} else if (typedEvent.status.state === "completed") {
+						const texts = typedEvent.status.message?.parts
+							.filter((part) => part.kind === "text")
+							.map((part: TextPart) => part.text)
+							.join("\n");
+						if (texts) {
+							finalText.push(texts);
+							yield {
+								event: "text_chunk",
+								data: { delta: texts },
+							};
+						}
 					}
+				} else if (event.kind === "message") {
+					const msg = event as Message;
+					if (msg.taskId && msg.taskId !== this.a2aTasks.get(key)) {
+						this.a2aTasks.set(key, msg.taskId);
+					}
+				} else if (event.kind === "task") {
+					const task = event as Task;
+					if (task.id !== this.a2aTasks.get(key)) {
+						this.a2aTasks.set(key, task.id);
+					}
+					failIfTerminal(task.status);
+				} else {
+					loggers.a2a.warn("Received unknown event structure from stream:", {
+						event,
+					});
 				}
-			} else if (event.kind === "message") {
-				const msg = event as Message;
-				if (msg.taskId && msg.taskId !== this.a2aTasks.get(key)) {
-					this.a2aTasks.set(key, msg.taskId);
-				}
-			} else if (event.kind === "task") {
-				const task = event as Task;
-				if (task.id !== this.a2aTasks.get(key)) {
-					this.a2aTasks.set(key, task.id);
-				}
-				failIfTerminal(task.status);
-			} else {
-				loggers.a2a.warn("Received unknown event structure from stream:", {
-					event,
-				});
 			}
+		} finally {
+			signal?.removeEventListener("abort", stop);
+			controller.abort();
 		}
 
 		return `[Bot Called A2A Tool ${toolName}]\n${finalText.join("\n")}`;
@@ -356,6 +375,7 @@ export class A2AModule {
 		query: string,
 		threadId: string,
 		metadata?: Record<string, unknown>,
+		signal?: AbortSignal,
 	): AsyncGenerator<StreamEvent, string, unknown> {
 		let lastError: unknown;
 		for (let attempt = 1; attempt <= A2AModule.MAX_SEND_ATTEMPTS; attempt++) {
@@ -367,6 +387,7 @@ export class A2AModule {
 				query,
 				threadId,
 				metadata,
+				signal,
 			);
 			try {
 				let step = await stream.next();
@@ -379,6 +400,8 @@ export class A2AModule {
 				return step.value;
 			} catch (error) {
 				lastError = error;
+				// The caller stopped: not a failure to log, and never retried.
+				if (signal?.aborted) throw error;
 				const { message, stack } = describeA2AError(error);
 				loggers.a2a.error(
 					`Error communicating with agent (attempt ${attempt}/${A2AModule.MAX_SEND_ATTEMPTS}):`,
@@ -400,6 +423,8 @@ export class A2AModule {
 		message: string;
 		threadId: string;
 		metadata?: Record<string, unknown>;
+		/** Aborting it stops the request; the receiver cancels the task. */
+		signal?: AbortSignal;
 	}): AsyncGenerator<StreamEvent, string, unknown> {
 		const connector = this.a2aConnectors.get(params.connectorName);
 		if (!connector) {
@@ -418,6 +443,7 @@ export class A2AModule {
 			params.message,
 			params.threadId,
 			params.metadata,
+			params.signal,
 		);
 	}
 
@@ -430,6 +456,7 @@ export class A2AModule {
 	 * @param tool - The A2ATool instance to use
 	 * @param query - The message to send to the agent
 	 * @param threadId - The session identifier for context tracking
+	 * @param signal - Aborting it stops the request; the receiver cancels the task
 	 * @yields StreamEvent objects for intermediate events
 	 * @returns Final text response from the agent
 	 */
@@ -437,6 +464,7 @@ export class A2AModule {
 		tool: ConnectorTool,
 		query: string,
 		threadId: string,
+		signal?: AbortSignal,
 	): AsyncGenerator<StreamEvent, string, unknown> {
 		const connector = this.a2aConnectors.get(tool.connectorName);
 		if (!connector) {
@@ -447,6 +475,13 @@ export class A2AModule {
 		// Throws once the retry is exhausted, so the tool loop can tell a
 		// failure from an answer: it reports the error to the model as an
 		// error result and lets the model ask again.
-		return yield* this.sendWithRetry(connector, tool.toolName, query, threadId);
+		return yield* this.sendWithRetry(
+			connector,
+			tool.toolName,
+			query,
+			threadId,
+			undefined,
+			signal,
+		);
 	}
 }

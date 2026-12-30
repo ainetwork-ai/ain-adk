@@ -32,6 +32,8 @@ export class WorkflowTaskRunner {
 		task: WorkflowTask,
 		thread: ThreadObject,
 		taskResults: Record<string, WorkflowTaskResult>,
+		/** Stops a delegated A2A task at once; a local task is not interrupted. */
+		signal?: AbortSignal,
 	): AsyncGenerator<StreamEvent, WorkflowTaskResult, unknown> {
 		const startedAt = Date.now();
 		yield {
@@ -52,7 +54,7 @@ export class WorkflowTaskRunner {
 		let taskResult: WorkflowTaskResult;
 		try {
 			const content = task.agent
-				? yield* this.executeA2ATask(task, thread, taskResults)
+				? yield* this.executeA2ATask(task, thread, taskResults, signal)
 				: yield* this.executeLocalTask(task, thread, taskResults);
 
 			taskResult = {
@@ -136,6 +138,7 @@ export class WorkflowTaskRunner {
 		task: WorkflowTask,
 		thread: ThreadObject,
 		taskResults: Record<string, WorkflowTaskResult>,
+		signal?: AbortSignal,
 	): AsyncGenerator<StreamEvent, string, unknown> {
 		if (!this.a2aModule || !task.agent) {
 			throw new Error("A2A module is not configured for this workflow task.");
@@ -164,6 +167,7 @@ export class WorkflowTaskRunner {
 				workflowId: thread.workflowId,
 				taskId: task.taskId,
 			},
+			signal,
 		});
 
 		let result = await stream.next();
