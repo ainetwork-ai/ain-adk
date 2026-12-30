@@ -1,7 +1,12 @@
 import request from "supertest";
 import { container } from "@/container";
 import { AINAgent } from "@/index";
-import type { AuthModule, MemoryModule, ModelModule } from "@/modules";
+import {
+	A2AModule,
+	type AuthModule,
+	type MemoryModule,
+	type ModelModule,
+} from "@/modules";
 import type { QueryService } from "@/services/query.service";
 import { signA2AToken } from "@/utils/a2a-auth";
 import { loggers } from "@/utils/logger";
@@ -62,8 +67,11 @@ describe("A2A task ownership (wallet auth)", () => {
 					getDocumentMemory: () => undefined,
 					getScheduleRunMemory: () => undefined,
 				} as unknown as MemoryModule,
+				a2aModule: new A2AModule({
+					auth: "wallet",
+					trustedAgents: [ADDRESS_A, ADDRESS_B],
+				}),
 			},
-			{ a2a: { auth: "wallet", trustedAgents: [ADDRESS_A, ADDRESS_B] } },
 		);
 	});
 

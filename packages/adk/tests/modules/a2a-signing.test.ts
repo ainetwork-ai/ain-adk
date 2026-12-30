@@ -86,7 +86,7 @@ describe("A2AModule request signing", () => {
 
 	it("with a key, signs each POST for its URL and body, and sends its address as agentId", async () => {
 		const calls = fakePeer();
-		const result = await send(new A2AModule({ privateKey: KEY }));
+		const result = await send(new A2AModule({ auth: "wallet", privateKey: KEY }));
 		expect(result).toContain("done");
 
 		const card = calls.find((c) => c.url.includes("agent-card"));
@@ -121,13 +121,13 @@ describe("A2AModule request signing", () => {
 
 	it("accepts a key with a 0x prefix and rejects a malformed key", () => {
 		expect(
-			new A2AModule({ privateKey: `0x${KEY}` }).getMessagePayload(
+			new A2AModule({ auth: "wallet", privateKey: `0x${KEY}` }).getMessagePayload(
 				"q",
 				"t",
 				"peer",
 			).metadata?.agentId,
 		).toBe(ADDRESS);
-		expect(() => new A2AModule({ privateKey: "0x1234" })).toThrow(
+		expect(() => new A2AModule({ auth: "wallet", privateKey: "0x1234" })).toThrow(
 			/private key/,
 		);
 	});
@@ -137,7 +137,7 @@ describe("A2AModule request signing", () => {
 			preferredTransport: "HTTP+JSON",
 			url: "http://peer.test/rest",
 		});
-		await expect(send(new A2AModule({ privateKey: KEY }))).rejects.toThrow(
+		await expect(send(new A2AModule({ auth: "wallet", privateKey: KEY }))).rejects.toThrow(
 			/No compatible transport/,
 		);
 		expect(calls.filter((c) => c.init?.method === "POST")).toHaveLength(0);
@@ -149,12 +149,66 @@ describe("A2AModule request signing", () => {
 			url: "http://peer.test/rest",
 			additionalInterfaces: [{ transport: "JSONRPC", url: A2A_URL }],
 		});
-		await send(new A2AModule({ privateKey: KEY }));
+		await send(new A2AModule({ auth: "wallet", privateKey: KEY }));
 		const posts = calls.filter((c) => c.init?.method === "POST");
 		expect(posts.length).toBeGreaterThan(0);
 		for (const post of posts) {
 			expect(post.url).toBe(A2A_URL);
 			expect(header(post)).toMatch(/^Bearer adk1\./);
 		}
+	});
+
+	it("without a key but with trustedAgents, sends unsigned", async () => {
+		const calls = fakePeer();
+		await send(new A2AModule({ auth: "wallet", trustedAgents: [ADDRESS] }));
+		const post = calls.find((c) => c.init?.method === "POST");
+		expect(post && header(post)).toBeNull();
+	});
+});
+
+describe("A2AModule receive configuration", () => {
+	const CHECKSUM = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266";
+
+	it.each([
+		["no options", undefined, undefined],
+		["{}", {}, undefined],
+		['auth "none"', { auth: "none" }, { auth: "none" }],
+		["a key only", { auth: "wallet", privateKey: KEY }, undefined],
+		["an empty trustedAgents", { auth: "wallet", privateKey: KEY, trustedAgents: [] }, undefined],
+		[
+			"trustedAgents",
+			{ auth: "wallet", trustedAgents: [CHECKSUM] },
+			{ auth: "wallet", trustedAgents: [CHECKSUM] },
+		],
+		[
+			"a key and trustedAgents",
+			{ auth: "wallet", privateKey: KEY, trustedAgents: [CHECKSUM] },
+			{ auth: "wallet", trustedAgents: [CHECKSUM] },
+		],
+	])("with %s, receives as %j", (_name, options, expected) => {
+		// biome-ignore lint/suspicious/noExplicitAny: table of option shapes
+		expect(new A2AModule(options as any).getReceiveConfig()).toEqual(expected);
+	});
+
+	it.each([
+		["null", null, /Invalid A2AModule options/],
+		["a string", "wallet", /Invalid A2AModule options/],
+		["an array", [], /Invalid A2AModule options/],
+		["an unknown auth", { auth: "token" }, /Invalid auth "token"/],
+		["wallet with nothing", { auth: "wallet" }, /privateKey or a non-empty trustedAgents/],
+		["wallet with only []", { auth: "wallet", trustedAgents: [] }, /privateKey or a non-empty trustedAgents/],
+		["a non-array trustedAgents", { auth: "wallet", trustedAgents: "0xabc" }, /trustedAgents must be an array/],
+		["a malformed address", { auth: "wallet", trustedAgents: ["0x1234"] }, /Invalid address in trustedAgents/],
+		["none with a key", { auth: "none", privateKey: KEY }, /auth "none" takes no privateKey or trustedAgents/],
+		["none with trustedAgents", { auth: "none", trustedAgents: [ADDRESS] }, /auth "none" takes no privateKey or trustedAgents/],
+		["the removed { privateKey } form", { privateKey: KEY }, /auth: "wallet", privateKey/],
+	])("rejects %s with a clear error", (_name, options, message) => {
+		// biome-ignore lint/suspicious/noExplicitAny: a JavaScript caller
+		expect(() => new A2AModule(options as any)).toThrow(message);
+	});
+
+	it("makes auth none with a key a type error", () => {
+		// @ts-expect-error auth "none" takes no privateKey
+		expect(() => new A2AModule({ auth: "none", privateKey: KEY })).toThrow();
 	});
 });

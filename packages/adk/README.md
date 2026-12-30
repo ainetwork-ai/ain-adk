@@ -171,26 +171,40 @@ Benefits:
 - Agent discovery via well-known endpoints (`.well-known/agent-card.json`)
 - Task delegation with thread context passing
 - Protocol version 0.3.0 support
-- Closed by default: the `/a2a` endpoint is mounted only when the `a2a` option opens it (see below)
+- Closed by default: the `/a2a` endpoint is mounted only when the `A2AModule`'s `auth` option opens it (see below)
 
-##### Receiving A2A requests: the `a2a` option
+##### Configuring A2A: `new A2AModule({ auth })`
 
-`/a2a` serves only when `manifest.url` is a valid http(s) URL **and** the third `AINAgent` argument has `a2a`:
+One `auth` option on the `A2AModule` sets both how this agent calls peers and how `/a2a` accepts requests:
+
+| `A2AModule` options | Calling peers | Receiving on `/a2a` |
+| --- | --- | --- |
+| none (`new A2AModule()`) | unsigned | closed (404) |
+| `{ auth: "none" }` | unsigned | open to anyone (warning at startup) |
+| `{ auth: "wallet", privateKey }` | signed | closed (404) |
+| `{ auth: "wallet", trustedAgents }` | unsigned | signed requests from `trustedAgents` only |
+| `{ auth: "wallet", privateKey, trustedAgents }` | signed | signed requests from `trustedAgents` only |
 
 ```typescript
-const agent = new AINAgent(manifest, modules, {
-  // Accept requests signed by these agent addresses (0x + 40 hex, any casing).
-  a2a: { auth: "wallet", trustedAgents: ["0x…", "0x…"] },
-  // or, only on a network you trust:
-  // a2a: { auth: "none" },
+import { A2AModule } from "@ainetwork/adk/modules";
+
+const a2aModule = new A2AModule({
+  auth: "wallet",
+  privateKey: process.env.A2A_PRIVATE_KEY, // sign outgoing requests
+  trustedAgents: ["0x…", "0x…"],           // accept requests signed by these addresses (0x + 40 hex, any casing)
 });
+const agent = new AINAgent(manifest, { ...modules, a2aModule });
 ```
 
-- **Not set (default):** `/a2a` is not mounted (requests get 404); the agent card is still served. A startup log line says how to open it.
+The constructor throws for options that configure nothing or contradict each other: `auth: "wallet"` with neither a `privateKey` nor a non-empty `trustedAgents`, `auth: "none"` with a `privateKey` or `trustedAgents`, an unknown `auth`, a malformed key or address, and options without `auth` that set `privateKey` or `trustedAgents`.
+
+`/a2a` serves only when `manifest.url` is a valid http(s) URL **and** the agent's `A2AModule` opens it:
+
+- **Closed (default):** without an `A2AModule`, without `auth`, or with `auth: "wallet"` and no (or an empty) `trustedAgents`, `/a2a` is not mounted (requests get 404); the agent card is still served. A startup log line says how to open it.
 - **`{ auth: "wallet", trustedAgents }`:** every request that reaches `/a2a` needs `Authorization: Bearer <token>` signed by one of `trustedAgents`. A request without a valid token gets HTTP 401 with `{ "error": "Unauthorized", "reason": "<code>" }` (the reason is also logged). Some requests are answered before the token is checked: a CORS preflight (`OPTIONS`) gets 204 from the CORS middleware, a JSON body in an unsupported charset gets 400 and a body over the 25 MB limit gets 413 from the body parser; none of them reaches the A2A handler. The body must be `application/json`.
   - The verified address (lowercase) becomes the thread's user id; the request's `metadata.agentId` is ignored.
   - A2A tasks belong to the verified caller that created them: another caller's task id answers "task not found" to `tasks/get`, `tasks/cancel`, `tasks/resubscribe` and to `message/send` / `message/stream` with that `taskId`.
-  - An empty list rejects everything; a malformed address throws when the agent is constructed. The list is not secret: the 401 reason tells a caller whether the address it claims is listed.
+  - A malformed address throws when the `A2AModule` is constructed. The list is not secret: the 401 reason tells a caller whether the address it claims is listed.
 - **`{ auth: "none" }`:** no verification (the pre-0.9 behaviour), logged as a warning at startup. The caller-supplied `metadata.agentId` is used as the user id, so any caller that reaches `/a2a` can act as any user.
 
 The token is `adk1.<base64url(JSON)>.<signature hex>`. The JSON is `{ iss, aud, iat, exp, bodyHash }`:
@@ -216,7 +230,7 @@ What `"wallet"` does and does not give you:
 - Behind a reverse proxy, `manifest.url` must be the public URL callers use. Otherwise every caller is rejected with `wrong_audience`.
 - secp256k1 signatures are not post-quantum. The `adk1` prefix versions the token format so the scheme can change later.
 
-##### Sending A2A requests: `A2AModule({ privateKey })`
+##### Sending A2A requests: `privateKey`
 
 ```typescript
 import { addressFromPrivateKey } from "@ainetwork/adk";
@@ -224,10 +238,10 @@ import { A2AModule } from "@ainetwork/adk/modules";
 
 const privateKey = process.env.A2A_PRIVATE_KEY!; // 32-byte hex, with or without 0x
 console.log(addressFromPrivateKey(privateKey)); // give this address to the receiving agents' operators
-const a2aModule = new A2AModule({ privateKey });
+const a2aModule = new A2AModule({ auth: "wallet", privateKey });
 ```
 
-With a key, every A2A request (streaming included, one token per HTTP request) carries a token for the URL it is sent to and its exact body, and `metadata.agentId` is the key's address. The agent card is fetched without a token. Only the JSON-RPC transport is used: a peer whose card offers no JSON-RPC interface fails with "No compatible transport found" rather than receiving an unsigned request. Without a key (`new A2AModule()`), requests are sent unsigned with a random `metadata.agentId`, as before. A malformed key throws. The SDK does not read environment variables itself; the application passes the key.
+With a key, every A2A request (streaming included, one token per HTTP request) carries a token for the URL it is sent to and its exact body, and `metadata.agentId` is the key's address. The agent card is fetched without a token. Only the JSON-RPC transport is used: a peer whose card offers no JSON-RPC interface fails with "No compatible transport found" rather than receiving an unsigned request. Without a key (`new A2AModule()`, `{ auth: "none" }` or `{ auth: "wallet", trustedAgents }`), requests are sent unsigned with a random `metadata.agentId`, as before. A malformed key throws. The SDK does not read environment variables itself; the application passes the key.
 
 ### Key Features
 
@@ -268,7 +282,7 @@ Consumers install a beta with `pnpm add @ainetwork/adk@beta` (whatever `beta` po
 
 The query pipeline was restructured. Breaking changes:
 
-- `/a2a` is closed unless `a2a` is configured: without the new `a2a` option of `AINAgent` (third argument), `/a2a` is not mounted and peer agents get 404, even with `manifest.url` set. Open it in one of two ways: `{ auth: "wallet", trustedAgents: [addresses] }` (callers sign each request with `new A2AModule({ privateKey })`; the verified address becomes the thread's user id), or `{ auth: "none" }` to keep the old unauthenticated behaviour on a trusted network. See "Receiving A2A requests".
+- `/a2a` is closed unless the `A2AModule` opens it: `new A2AModule()` (and an agent without an `A2AModule`) no longer mounts `/a2a`, so peer agents get 404, even with `manifest.url` set. Open it in one of two ways: `new A2AModule({ auth: "wallet", trustedAgents: [addresses] })` (callers sign each request with `new A2AModule({ auth: "wallet", privateKey })`; the verified address becomes the thread's user id), or `new A2AModule({ auth: "none" })` to keep the old unauthenticated behaviour on a trusted network. See "Configuring A2A".
 - `BaseModel.generateMessages({ query, thread, systemPrompt })` is now `generateMessages({ query, history?, systemPrompt? })`: it takes `history` instead of `thread`. `history` is the projected model context (`ContextMessage[]` = `{ role, text }`, from `toModelHistory(thread, turn?)`; import them from `@ainetwork/adk/types/model-context` and `@ainetwork/adk/utils/model-context`). Code in `onIntentFulfill` / `onIntentFallback` hooks that called `generateMessages({ query, thread })` must pass the `history` from the hook context instead.
 - `IntentTriggerResult.needsAggregation` is removed; the result is `{ intents }`.
 - `FulfillmentResult` is removed.

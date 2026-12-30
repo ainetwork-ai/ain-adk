@@ -21,6 +21,7 @@ import {
 } from "./middlewares/request-context.middleware";
 import type {
 	A2AModule,
+	A2AReceiveConfig,
 	AuthModule,
 	MCPModule,
 	MemoryModule,
@@ -30,18 +31,15 @@ import { createA2ARouter, createApiRouter, createQueryRouter } from "./routes";
 import { createIntentRouter } from "./routes/intent.routes";
 import type { QueryService } from "./services/query.service";
 import type {
-	A2AOptions,
 	AinAgentManifest,
 	OnIntentFallback,
 	OnIntentFulfill,
 } from "./types/agent";
 import type { AuthzConfig } from "./types/authz";
 import type { StreamEvent } from "./types/stream";
-import { isAddress } from "./utils/a2a-auth";
 import { interceptConsole, loggers } from "./utils/logger";
 
 export type {
-	A2AOptions,
 	AinAgentManifest,
 	IntentFallbackContext,
 	OnIntentFallback,
@@ -93,7 +91,7 @@ export class AINAgent {
 	/** Optional fallback handler when intent matching fails */
 	public onIntentFallback?: OnIntentFallback;
 	public onIntentFulfill?: OnIntentFulfill;
-	private a2a?: A2AOptions;
+	private a2a?: A2AReceiveConfig;
 	private initialization?: Promise<void>;
 
 	/**
@@ -108,8 +106,8 @@ export class AINAgent {
 	 * @param authScheme - Authentication middleware for securing endpoints
 	 * @param options - Optional configuration options
 	 * @param options.onIntentFallback - Fallback handler when intent matching fails
-	 * @param options.a2a - How `/a2a` accepts requests; without it `/a2a` is not mounted
-	 * @throws Error if `options.a2a` is malformed
+	 * @throws Error if the removed `options.a2a` is passed (configure
+	 *   `new A2AModule({ auth })` instead)
 	 */
 	constructor(
 		manifest: AinAgentManifest,
@@ -125,11 +123,16 @@ export class AINAgent {
 			onIntentFallback?: OnIntentFallback;
 			onIntentFulfill?: OnIntentFulfill;
 			intentMode?: "single" | "multi";
-			a2a?: A2AOptions;
 		},
 	) {
 		// First, so a malformed option leaves no global state behind.
-		this.a2a = validateA2AOptions(options?.a2a);
+		if ((options as { a2a?: unknown } | undefined)?.a2a !== undefined) {
+			throw new Error(
+				'options.a2a was removed: pass a2aModule: new A2AModule({ auth: "wallet", trustedAgents }) or new A2AModule({ auth: "none" })',
+			);
+		}
+		// How /a2a accepts requests; closed without an A2AModule that says so.
+		this.a2a = modules.a2aModule?.getReceiveConfig();
 
 		// Mirror console.log/warn/error into the log file (no-op without
 		// LOG_FILE_PATH) so start/shutdown banners are part of the log record.
@@ -285,11 +288,11 @@ export class AINAgent {
 		this.initializeA2ARoute();
 	};
 
-	/** Mounts `/a2a` as `options.a2a` says; closed when it is absent. */
+	/** Mounts `/a2a` as the A2AModule's `auth` says; closed otherwise. */
 	private initializeA2ARoute(): void {
 		if (!this.a2a) {
 			loggers.a2a.info(
-				'A2A endpoint /a2a is closed. To open it, pass options.a2a: { auth: "wallet", trustedAgents: [...] } or { auth: "none" }.',
+				'A2A endpoint /a2a is closed. To open it, pass a2aModule: new A2AModule({ auth: "wallet", trustedAgents: [...] }) or new A2AModule({ auth: "none" }).',
 			);
 			return;
 		}
@@ -301,7 +304,7 @@ export class AINAgent {
 		}
 		if (this.a2a.auth === "none") {
 			loggers.a2a.warn(
-				'A2A endpoint /a2a is open without authentication (a2a.auth "none"): any caller that reaches it can act as any user.',
+				'A2A endpoint /a2a is open without authentication (A2AModule auth "none"): any caller that reaches it can act as any user.',
 			);
 			this.app.use("/a2a", createA2ARouter());
 			return;
@@ -412,31 +415,4 @@ export class AINAgent {
 		process.on("SIGINT", () => gracefulShutdown("SIGINT"));
 		process.on("SIGHUP", () => gracefulShutdown("SIGHUP"));
 	}
-}
-
-function validateA2AOptions(
-	a2a: A2AOptions | undefined,
-): A2AOptions | undefined {
-	if (a2a === undefined) return undefined;
-	if (typeof a2a !== "object" || a2a === null || Array.isArray(a2a)) {
-		throw new Error(
-			`Invalid options.a2a: ${JSON.stringify(a2a)} (expected { auth: "wallet", trustedAgents: [...] } or { auth: "none" })`,
-		);
-	}
-	if (a2a.auth === "none") return a2a;
-	if (a2a.auth !== "wallet") {
-		throw new Error(
-			`Invalid a2a.auth "${(a2a as { auth: unknown }).auth}": expected "wallet" or "none"`,
-		);
-	}
-	if (!Array.isArray(a2a.trustedAgents)) {
-		throw new Error("a2a.trustedAgents must be an array of agent addresses");
-	}
-	const bad = a2a.trustedAgents.find((address) => !isAddress(address));
-	if (bad !== undefined) {
-		throw new Error(
-			`Invalid address in a2a.trustedAgents: ${JSON.stringify(bad)} (expected 0x followed by 40 hex characters)`,
-		);
-	}
-	return a2a;
 }
