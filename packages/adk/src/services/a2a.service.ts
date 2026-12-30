@@ -29,6 +29,10 @@ export class A2AService implements AgentExecutor {
 		this.queryService = queryService;
 	}
 
+	public isRunning(taskId: string): boolean {
+		return this.running.has(taskId);
+	}
+
 	/** Called by the SDK for tasks/cancel (after its own owner check). */
 	public cancelTask = async (
 		taskId: string,
@@ -86,9 +90,10 @@ export class A2AService implements AgentExecutor {
 		eventBus: ExecutionEventBus,
 	): Promise<void> {
 		const userMessage = requestContext.userMessage;
-		// A2A context ID === AIN ADK thread ID
-		const threadId = userMessage.contextId!; // TODO: no context id case
+		// A2A context ID === AIN ADK thread ID (the SDK fills in a missing one).
+		const threadId = requestContext.contextId;
 
+		// The request handler has checked that metadata and parts exist.
 		const { agentId: claimedAgentId, type } = userMessage.metadata as {
 			agentId: string;
 			type: ThreadType;
@@ -144,6 +149,12 @@ export class A2AService implements AgentExecutor {
 			return;
 		}
 
+		if (this.running.has(taskId)) {
+			// The request handler refuses this before the SDK calls us; never
+			// replace the running entry (and publish nothing on its bus).
+			loggers.server.warn(`Task ${taskId} is already running.`);
+			return;
+		}
 		const controller = new AbortController();
 		const { signal } = controller;
 		this.running.set(taskId, { controller, eventBus, threadId });
@@ -195,7 +206,9 @@ export class A2AService implements AgentExecutor {
 			);
 			eventBus.publish(errorUpdate);
 		} finally {
-			this.running.delete(taskId);
+			if (this.running.get(taskId)?.controller === controller) {
+				this.running.delete(taskId);
+			}
 		}
 	}
 }

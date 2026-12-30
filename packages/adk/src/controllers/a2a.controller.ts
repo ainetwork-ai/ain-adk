@@ -3,12 +3,9 @@ import type {
 	AgentCard,
 	JSONRPCErrorResponse,
 	JSONRPCSuccessResponse,
+	MessageSendParams,
 } from "@a2a-js/sdk";
-import type {
-	AgentExecutor,
-	ExecutionEventBusManager,
-	TaskStore,
-} from "@a2a-js/sdk/server";
+import type { ExecutionEventBusManager, TaskStore } from "@a2a-js/sdk/server";
 import {
 	A2AError,
 	DefaultExecutionEventBusManager,
@@ -27,20 +24,73 @@ import { loggers } from "@/utils/logger.js";
 
 class AINRequestHandler extends DefaultRequestHandler {
 	private cardGenerator: () => AgentCard;
+	private tasks: TaskStore;
+	private a2aService: A2AService;
 
 	constructor(
 		cardGenerator: () => AgentCard,
 		taskStore: TaskStore,
-		executor: AgentExecutor,
+		a2aService: A2AService,
 		eventBusManager: ExecutionEventBusManager = new DefaultExecutionEventBusManager(),
 	) {
 		const card = cardGenerator();
-		super(card, taskStore, executor, eventBusManager);
+		super(card, taskStore, a2aService, eventBusManager);
 		this.cardGenerator = cardGenerator;
+		this.tasks = taskStore;
+		this.a2aService = a2aService;
 	}
 
 	async getAgentCard(): Promise<AgentCard> {
 		return this.cardGenerator();
+	}
+
+	async sendMessage(
+		params: MessageSendParams,
+		context?: ServerCallContext,
+	): ReturnType<DefaultRequestHandler["sendMessage"]> {
+		await this.checkMessage(params, context);
+		return super.sendMessage(params, context);
+	}
+
+	async *sendMessageStream(
+		params: MessageSendParams,
+		context?: ServerCallContext,
+	): ReturnType<DefaultRequestHandler["sendMessageStream"]> {
+		await this.checkMessage(params, context);
+		yield* super.sendMessageStream(params, context);
+	}
+
+	/**
+	 * Rejects, before the SDK runs anything, a message the executor cannot
+	 * handle and a second run on a task that is still running. Rejecting
+	 * later would publish `failed` on the running task's shared event bus
+	 * and end the first run's stream.
+	 */
+	private async checkMessage(
+		params: MessageSendParams,
+		context?: ServerCallContext,
+	): Promise<void> {
+		const message = params?.message as Partial<MessageSendParams["message"]>;
+		if (
+			typeof message !== "object" ||
+			message === null ||
+			!Array.isArray(message.parts) ||
+			typeof message.metadata !== "object" ||
+			message.metadata === null
+		) {
+			throw A2AError.invalidParams(
+				"params.message with parts and metadata is required",
+			);
+		}
+		const { taskId } = message;
+		// Another caller's task stays "not found" (the SDK's own load says so).
+		if (
+			taskId &&
+			this.a2aService.isRunning(taskId) &&
+			(await this.tasks.load(taskId, context))
+		) {
+			throw A2AError.invalidRequest("Task is already running");
+		}
 	}
 }
 
@@ -68,7 +118,7 @@ export class A2AController {
 		const requestHandler = new AINRequestHandler(
 			cardGenerator,
 			taskStore,
-			a2aService, // Injecting the service here as the executor
+			a2aService, // the executor
 		);
 		this.jsonRpcTransportHandler = new JsonRpcTransportHandler(requestHandler);
 	}

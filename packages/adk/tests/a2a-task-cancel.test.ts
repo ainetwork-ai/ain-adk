@@ -135,10 +135,11 @@ describe("A2A task cancellation", () => {
 			req.end(payload);
 		});
 
-	const message = (text: string) => ({
+	const message = (text: string, extra: Record<string, unknown> = {}) => ({
 		message: {
+			...extra,
 			kind: "message",
-			messageId: `m-${text}-${rpcId}`,
+			messageId: `m-${text}-${rpcId}-${Math.random()}`,
 			role: "user",
 			contextId: "thread-b",
 			metadata: { type: "CHAT" },
@@ -153,9 +154,11 @@ describe("A2A task cancellation", () => {
 	const stream = (
 		key: string,
 		onEvent: (result: Json) => undefined | "close",
+		method = "message/stream",
+		params: unknown = message("q"),
 	) =>
 		new Promise<Json[]>((resolve, reject) => {
-			const payload = body("message/stream", message("q"));
+			const payload = body(method, params);
 			const events: Json[] = [];
 			const req = send(key, payload);
 			req.on("response", (res) => {
@@ -170,7 +173,8 @@ describe("A2A task cancellation", () => {
 							.split("\n")
 							.find((l) => l.startsWith("data: "));
 						if (data) {
-							const result = JSON.parse(data.slice(6)).result;
+							const parsed = JSON.parse(data.slice(6));
+							const result = parsed.result ?? parsed;
 							events.push(result);
 							if (onEvent(result) === "close") {
 								req.destroy();
@@ -263,5 +267,84 @@ describe("A2A task cancellation", () => {
 		expect(own.result?.status?.state).toBe("canceled");
 		expect(signals[0].aborted).toBe(true);
 		await events;
+	});
+
+	/** Starts B's task as a message/stream and resolves with its task id. */
+	const startTaskOfB = () => {
+		let resolveId: (id: string) => void = () => undefined;
+		const started = new Promise<string>((r) => {
+			resolveId = r;
+		});
+		const events = stream(KEY_B, (result) => {
+			resolveId(taskIdOf(result));
+			return undefined;
+		});
+		return { started, events };
+	};
+
+	it("refuses a second run on a task that is still running, leaving the first intact", async () => {
+		const first = startTaskOfB();
+		const taskId = await first.started;
+
+		const second = await stream(KEY_B, () => undefined, "message/stream", {
+			...message("again", { taskId }),
+		});
+		expect(second.at(-1)?.error?.code).toBe(-32600);
+		expect(second.at(-1)?.error?.message).toBe("Task is already running");
+		const sent = await rpc(KEY_B, "message/send", message("again", { taskId }));
+		expect(sent.error?.code).toBe(-32600);
+
+		expect(signals).toHaveLength(1);
+		expect(signals[0].aborted).toBe(false);
+		expect(running().size).toBe(1);
+		const stored = await rpc(KEY_B, "tasks/get", { id: taskId, historyLength: 10 });
+		expect(stored.result.status.state).not.toBe("failed");
+
+		const canceled = await rpc(KEY_B, "tasks/cancel", { id: taskId });
+		expect(canceled.result.status.state).toBe("canceled");
+		expect(signals[0].aborted).toBe(true);
+		await first.events;
+		await until(() => running().size === 0);
+	});
+
+	it("still answers task-not-found when another caller names a running task", async () => {
+		const first = startTaskOfB();
+		const taskId = await first.started;
+		const r = await rpc(KEY_A, "message/send", message("x", { taskId }));
+		expect(r.error?.code).toBe(TASK_NOT_FOUND);
+		await rpc(KEY_B, "tasks/cancel", { id: taskId });
+		await first.events;
+	});
+
+	it("closing a tasks/resubscribe stream does not cancel the task", async () => {
+		const first = startTaskOfB();
+		const taskId = await first.started;
+		await stream(KEY_B, () => "close", "tasks/resubscribe", { id: taskId });
+		await new Promise((r) => setTimeout(r, 30));
+		expect(signals[0].aborted).toBe(false);
+		expect(running().size).toBe(1);
+		await rpc(KEY_B, "tasks/cancel", { id: taskId });
+		await first.events;
+	});
+
+	it.each([
+		["no message", {}],
+		["no parts", { message: { kind: "message", messageId: "m", role: "user", metadata: {} } }],
+		[
+			"no metadata",
+			{
+				message: {
+					kind: "message",
+					messageId: "m",
+					role: "user",
+					parts: [{ kind: "text", text: "q" }],
+				},
+			},
+		],
+	])("rejects a message/send with %s as invalid params, with a fixed text", async (_n, params) => {
+		const r = await rpc(KEY_B, "message/send", params);
+		expect(r.error?.code).toBe(-32602);
+		expect(r.error?.message).not.toMatch(/Cannot|undefined/);
+		expect(signals).toHaveLength(0);
 	});
 });
